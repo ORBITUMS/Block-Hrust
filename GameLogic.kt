@@ -19,6 +19,25 @@ private val BASE_SHAPES: List<List<List<Int>>> = listOf(
     listOf(listOf(1, 1, 1), listOf(1, 1, 1), listOf(1, 1, 1))
 )
 
+private val RARE_SHAPES: List<List<List<Int>>> = listOf(
+    listOf(listOf(1, 1, 1), listOf(1, 1, 1)),
+    listOf(listOf(1, 1), listOf(1, 1), listOf(1, 1))
+)
+
+private val CROSS_SHAPE = listOf(listOf(0, 1, 0), listOf(1, 1, 1), listOf(0, 1, 0))
+
+private const val RARE_SHAPE_CHANCE = 0.04f
+private const val CROSS_CHANCE = 0.005f
+
+private fun pickRandomRareShape(): List<List<Int>>? {
+    val r = Random.nextFloat()
+    return when {
+        r < CROSS_CHANCE -> CROSS_SHAPE
+        r < CROSS_CHANCE + RARE_SHAPE_CHANCE -> RARE_SHAPES.random()
+        else -> null
+    }
+}
+
 fun changeBoardColors(board: Array<Array<Color?>>, isRandom: Boolean): Array<Array<Color?>> {
     val newBoard = Array(8) { arrayOfNulls<Color>(8) }
     for (r in 0 until 8) {
@@ -65,6 +84,57 @@ fun clearLinesWithCoords(board: Array<Array<Color?>>): Triple<Array<Array<Color?
     return Triple(newBoard, totalLinesCleared, clearedCoords)
 }
 
+fun getPreviewClearingCells(
+    board: Array<Array<Color?>>,
+    piece: Piece,
+    row: Int,
+    col: Int
+): Set<Pair<Int, Int>> {
+    if (!canPlacePiece(board, piece, row, col)) return emptySet()
+
+    fun willBeFilled(r: Int, c: Int): Boolean {
+        if (board[r][c] != null) return true
+        val pr = r - row
+        val pc = c - col
+        return pr in 0 until piece.rows && pc in 0 until piece.cols && piece.shape[pr][pc] == 1
+    }
+
+    val cells = mutableSetOf<Pair<Int, Int>>()
+    for (r in 0 until 8) {
+        if ((0 until 8).all { c -> willBeFilled(r, c) }) {
+            for (c in 0 until 8) cells.add(r to c)
+        }
+    }
+    for (c in 0 until 8) {
+        if ((0 until 8).all { r -> willBeFilled(r, c) }) {
+            for (r in 0 until 8) cells.add(r to c)
+        }
+    }
+    return cells
+}
+
+fun isBoardEmpty(board: Array<Array<Color?>>): Boolean {
+    for (r in 0 until 8) {
+        for (c in 0 until 8) {
+            if (board[r][c] != null) return false
+        }
+    }
+    return true
+}
+
+fun calculateLineClearPoints(linesCleared: Int, comboStreak: Int, isAllClear: Boolean): Int {
+    if (linesCleared <= 0) return 0
+    val base = when (linesCleared) {
+        1 -> 10
+        2 -> 25
+        3 -> 45
+        else -> linesCleared * 20
+    }
+    val multiplier = comboStreak.coerceAtLeast(1)
+    val allClearBonus = if (isAllClear) 100 else 0
+    return base * multiplier + allClearBonus
+}
+
 fun canAnyPieceBePlaced(board: Array<Array<Color?>>, pieces: List<Piece?>): Boolean {
     for (piece in pieces.filterNotNull()) {
         for (r in 0 until 8) {
@@ -76,19 +146,20 @@ fun canAnyPieceBePlaced(board: Array<Array<Color?>>, pieces: List<Piece?>): Bool
     return false
 }
 
-fun generateSinglePiece(color: Color): Piece = Piece(shape = BASE_SHAPES.random(), color = color)
-
 fun generateTray(colors: List<Color>, freeCells: Int): List<Piece?> {
-    val shapes = BASE_SHAPES.toMutableList()
+    val basicShapes = BASE_SHAPES.toMutableList()
     if (freeCells < 32) {
-        repeat(3) { shapes.add(listOf(listOf(1))) }
+        repeat(3) { basicShapes.add(listOf(listOf(1))) }
     }
-    return List(3) { Piece(shape = shapes.random(), color = colors.random()) }
+    return List(3) {
+        val shape = pickRandomRareShape() ?: basicShapes.random()
+        Piece(shape = shape, color = colors.random())
+    }
 }
+
 fun generateArcadeBoard(): Array<Array<Color?>> {
     val b = Array(8) { arrayOfNulls<Color>(8) }
 
-    // 1. Создаём 2–3 почти заполненные полосы (по 5–7 блоков подряд)
     val linesCount = Random.nextInt(2, 4)
     repeat(linesCount) {
         val horizontal = Random.nextBoolean()
@@ -101,7 +172,6 @@ fun generateArcadeBoard(): Array<Array<Color?>> {
         }
     }
 
-    // 2. Добавляем 1–2 сплошных прямоугольных кластера (2x2 или 2x3)
     val clustersCount = Random.nextInt(1, 3)
     repeat(clustersCount) {
         val h = Random.nextInt(2, 4)
@@ -116,7 +186,6 @@ fun generateArcadeBoard(): Array<Array<Color?>> {
         }
     }
 
-    // 3. Гарантируем, что нет уже полностью заполненных линий
     for (r in 0 until 8) {
         if (b[r].all { it != null }) b[r][Random.nextInt(8)] = null
     }
@@ -127,31 +196,36 @@ fun generateArcadeBoard(): Array<Array<Color?>> {
     return b
 }
 
-private fun evaluatePlacement(board: Array<Array<Color?>>, piece: Piece, row: Int, col: Int): Int {
-    fun isFilled(r: Int, c: Int): Boolean {
-        if (board[r][c] != null) return true
-        val pr = r - row
-        val pc = c - col
-        return pr in 0 until piece.rows && pc in 0 until piece.cols && piece.shape[pr][pc] == 1
-    }
-
+private fun evaluatePlacement(
+    board: Array<Array<Color?>>,
+    rowCounts: IntArray,
+    colCounts: IntArray,
+    piece: Piece,
+    pieceRowCounts: IntArray,
+    pieceColCounts: IntArray,
+    row: Int,
+    col: Int
+): Int {
     var linesCleared = 0
     var nearFullBonus = 0
 
-    for (r in 0 until 8) {
-        var count = 0
-        for (c in 0 until 8) if (isFilled(r, c)) count++
-        if (count == 8) linesCleared++
-        else if (count >= 6) nearFullBonus += (count - 5) * 8
+    for (pr in 0 until piece.rows) {
+        val added = pieceRowCounts[pr]
+        if (added > 0) {
+            val newCount = rowCounts[row + pr] + added
+            if (newCount == 8) linesCleared++
+            else if (newCount >= 6) nearFullBonus += (newCount - 5) * 8
+        }
     }
-    for (c in 0 until 8) {
-        var count = 0
-        for (r in 0 until 8) if (isFilled(r, c)) count++
-        if (count == 8) linesCleared++
-        else if (count >= 6) nearFullBonus += (count - 5) * 8
+    for (pc in 0 until piece.cols) {
+        val added = pieceColCounts[pc]
+        if (added > 0) {
+            val newCount = colCounts[col + pc] + added
+            if (newCount == 8) linesCleared++
+            else if (newCount >= 6) nearFullBonus += (newCount - 5) * 8
+        }
     }
 
-    // Бонус за плотное прилегание к уже стоящим блокам и краям доски («встало в паз»)
     var touchBonus = 0
     var cellsCount = 0
     for (pr in 0 until piece.rows) {
@@ -171,26 +245,56 @@ private fun evaluatePlacement(board: Array<Array<Color?>>, piece: Piece, row: In
     return linesCleared * 250 + touchBonus + nearFullBonus + cellsCount * 3 + Random.nextInt(12)
 }
 
-/**
- * Умный подбор 3 фигур с последовательной симуляцией доски:
- * проверяет все позиции, поощряет закрытие линий и плотное прилегание.
- */
 fun generateSolvableTray(currentBoard: Array<Array<Color?>>): List<Piece?> {
     var simBoard = currentBoard.map { it.clone() }.toTypedArray()
     val result = mutableListOf<Piece>()
+    val rowCounts = IntArray(8)
+    val colCounts = IntArray(8)
 
     repeat(3) {
+        rowCounts.fill(0)
+        colCounts.fill(0)
+        for (r in 0 until 8) {
+            var rc = 0
+            for (c in 0 until 8) {
+                if (simBoard[r][c] != null) {
+                    rc++
+                    colCounts[c]++
+                }
+            }
+            rowCounts[r] = rc
+        }
+
         var bestPiece: Piece? = null
         var bestPos: Pair<Int, Int>? = null
         var bestScore = -1
 
-        val candidates = BASE_SHAPES.shuffled().take(18)
+        val candidates = BASE_SHAPES.shuffled().take(18).toMutableList()
+        pickRandomRareShape()?.let { candidates.add(it) }
+        if (Random.nextFloat() < RARE_SHAPE_CHANCE) {
+            candidates.add(RARE_SHAPES.random())
+        }
+
         for (shape in candidates) {
             val piece = Piece(shape = shape, color = GAME_COLORS.random())
+            val pieceRowCounts = IntArray(piece.rows)
+            val pieceColCounts = IntArray(piece.cols)
+            for (pr in 0 until piece.rows) {
+                for (pc in 0 until piece.cols) {
+                    if (shape[pr][pc] == 1) {
+                        pieceRowCounts[pr]++
+                        pieceColCounts[pc]++
+                    }
+                }
+            }
+
             for (r in 0..(8 - piece.rows)) {
                 for (c in 0..(8 - piece.cols)) {
                     if (canPlacePiece(simBoard, piece, r, c)) {
-                        val moveScore = evaluatePlacement(simBoard, piece, r, c)
+                        val moveScore = evaluatePlacement(
+                            simBoard, rowCounts, colCounts,
+                            piece, pieceRowCounts, pieceColCounts, r, c
+                        )
                         if (moveScore > bestScore) {
                             bestScore = moveScore
                             bestPiece = piece
@@ -212,25 +316,6 @@ fun generateSolvableTray(currentBoard: Array<Array<Color?>>): List<Piece?> {
     }
 
     return result.shuffled()
-}
-
-fun generateArcadeTray(board: Array<Array<Color?>>): List<Piece?> {
-    val result = mutableListOf<Piece?>()
-    repeat(3) {
-        var chosen: Piece? = null
-        for (attempt in 0 until 100) {
-            val candidate = generateSinglePiece(GAME_COLORS.random())
-            val fits = (0 until 8).any { r ->
-                (0 until 8).any { c -> canPlacePiece(board, candidate, r, c) }
-            }
-            if (fits) {
-                chosen = candidate
-                break
-            }
-        }
-        result.add(chosen ?: Piece(shape = listOf(listOf(1)), color = GAME_COLORS.random()))
-    }
-    return result
 }
 
 fun canPlacePiece(board: Array<Array<Color?>>, piece: Piece, row: Int, col: Int): Boolean {

@@ -9,6 +9,19 @@ val GAME_COLORS = listOf(
     Color(0xFF69F0AE), Color(0xFFE040FB), Color(0xFFFF4081), Color(0xFF448AFF)
 )
 
+const val INFINITE_PROMO_CODE = "8888"
+
+val PROMO_CODES: Map<String, Int> = mapOf(
+    "даша" to 3,
+    "алиса" to 3,
+    "паша" to 3,
+    "2026" to 2,
+    "777" to 3,
+    INFINITE_PROMO_CODE to 5,
+    "инопланетяшка" to 2,
+    "котик" to 2
+)
+
 data class Piece(
     val id: Int = Random.nextInt(),
     val shape: List<List<Int>>,
@@ -22,18 +35,22 @@ data class FloatingScore(
     val id: Long = System.nanoTime(),
     val text: String,
     val x: Float,
-    val y: Float
+    val y: Float,
+    val color: Color = Color(0xFFFFD740)
 )
 
-val cellSizeDp = 36.dp
 val spacingDp = 4.dp
 
-enum class BlockSkin(val displayName: String) {
+enum class BlockSkin(val displayName: String, val lockHint: String = "") {
     CLASSIC("Классика"),
     GLOSSY("Глянец"),
     MONOCHROME("Монохром"),
     CUTE("Милашки"),
-    NEON("Неон")
+    NEON("Неон"),
+    PIXEL("Пиксель", "Поймай глитч в Сюжете"),
+    GLASS("Стекло"),
+    COMIC("Комикс"),
+    AURORA("Сияние", "Встреть гостя в Сюжете")
 }
 
 enum class StartMode(val displayName: String) {
@@ -47,5 +64,7 @@ data class SavedGame(
     val board: Array<Array<Color?>>,
     val score: Int,
     val tray: List<Piece?>,
-    val hasUsedRevive: Boolean
+    val hasUsedRevive: Boolean,
+    val comboStreak: Int = 0,
+    val hasMadeMove: Boolean = false
 )

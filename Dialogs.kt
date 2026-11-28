@@ -22,7 +22,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 @Composable
 fun SettingsDialog(
     isRandomColor: Boolean,
@@ -32,9 +36,13 @@ fun SettingsDialog(
     isTrayAnimEnabled: Boolean,
     isFallingBgEnabled: Boolean,
     blockSkin: BlockSkin,
+    auroraSkinUnlocked: Boolean,
+    pixelSkinUnlocked: Boolean,
     startMode: StartMode,
     isStoryMode: Boolean,
     isEndlessMode: Boolean,
+    hasUnfinishedGame: Boolean,
+    savedScore: Int,
     fallingBgSpeed: Float,
     currentTrackNumber: Int,
     onRandomColorChange: (Boolean) -> Unit,
@@ -53,6 +61,25 @@ fun SettingsDialog(
 ) {
     val textColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A)
     var selectedTab by remember { mutableIntStateOf(0) }
+    var pendingModeAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val unlockedSkins = remember(auroraSkinUnlocked, pixelSkinUnlocked) {
+        BlockSkin.values().filter {
+            when (it) {
+                BlockSkin.AURORA -> auroraSkinUnlocked
+                BlockSkin.PIXEL -> pixelSkinUnlocked
+                else -> true
+            }
+        }.toSet()
+    }
+
+    fun requestModeChange(action: () -> Unit) {
+        if (hasUnfinishedGame) {
+            pendingModeAction = action
+        } else {
+            action()
+        }
+    }
 
     PremiumDialog(isDarkTheme, onDismiss) {
         Text(
@@ -128,6 +155,7 @@ fun SettingsDialog(
                     2 -> {
                         SkinPicker(
                             currentSkin = blockSkin,
+                            unlockedSkins = unlockedSkins,
                             isDarkTheme = isDarkTheme,
                             onSkinChange = onBlockSkinChange
                         )
@@ -174,24 +202,26 @@ fun SettingsDialog(
             options = StartMode.values().map { it.displayName },
             selectedIndex = startMode.ordinal,
             isDarkTheme = isDarkTheme,
-            onSelected = { onStartModeChange(StartMode.values()[it]) }
+            onSelected = { idx ->
+                val newMode = StartMode.values()[idx]
+                if (newMode != startMode) {
+                    requestModeChange { onStartModeChange(newMode) }
+                }
+            }
         )
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        AppleSwitchRow(
-            "Режим Сюжета",
-            isStoryMode,
-            isDarkTheme,
-            onStoryModeChange
-        )
-
-        AppleSwitchRow(
-            "Бесконечный режим",
-            isEndlessMode,
-            isDarkTheme,
-            onEndlessModeChange
-        )
+        AppleSwitchRow("Режим Сюжета", isStoryMode, isDarkTheme) { enabled ->
+            if (enabled != isStoryMode) {
+                requestModeChange { onStoryModeChange(enabled) }
+            }
+        }
+        AppleSwitchRow("Бесконечный режим", isEndlessMode, isDarkTheme) { enabled ->
+            if (enabled != isEndlessMode) {
+                requestModeChange { onEndlessModeChange(enabled) }
+            }
+        }
 
         Spacer(modifier = Modifier.height(22.dp))
         Button(
@@ -202,6 +232,22 @@ fun SettingsDialog(
         ) {
             Text("Закрыть", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
         }
+    }
+
+    pendingModeAction?.let { action ->
+        MacConfirmDialog(
+            title = "Игра не завершена",
+            message = "Смена режима сбросит текущую партию (счёт: $savedScore). Вы уверены?",
+            confirmText = "Сменить",
+            cancelText = "Отмена",
+            isDarkTheme = isDarkTheme,
+            isDestructive = true,
+            onConfirm = {
+                pendingModeAction = null
+                action()
+            },
+            onDismiss = { pendingModeAction = null }
+        )
     }
 }
 
@@ -261,40 +307,48 @@ fun StatsDialog(
 
 @Composable
 fun AuthorsDialog(isDarkTheme: Boolean, onDismiss: () -> Unit) {
-    val textColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A)
     val subTextColor = if (isDarkTheme) Color.LightGray else Color.DarkGray
 
-    val infiniteTransition = rememberInfiniteTransition(label = "authors_pulse")
-    val breatheScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.03f,
+    val infiniteTransition = rememberInfiniteTransition(label = "authors_shine")
+    val shineOffset by infiniteTransition.animateFloat(
+        initialValue = -200f,
+        targetValue = 600f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(2200, delayMillis = 600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        label = "authors_breathe"
+        label = "authors_shine_offset"
+    )
+
+    val baseColor = if (isDarkTheme) Color(0xFF00E5FF) else Color(0xFF007AFF)
+    val glintColor = if (isDarkTheme) Color.White else Color(0xFFE0F7FA)
+
+    val shineBrush = Brush.linearGradient(
+        colors = listOf(baseColor, glintColor, baseColor),
+        start = Offset(shineOffset, shineOffset * 0.4f),
+        end = Offset(shineOffset + 140f, shineOffset * 0.4f + 80f)
     )
 
     PremiumDialog(isDarkTheme, onDismiss) {
         Text(
-            "Авторы",
-            color = textColor,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .padding(bottom = 16.dp)
-                .graphicsLayer {
-                    scaleX = breatheScale
-                    scaleY = breatheScale
-                }
+            text = "Авторы",
+            style = TextStyle(
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.sp,
+                brush = shineBrush,
+                shadow = Shadow(
+                    color = baseColor.copy(alpha = if (isDarkTheme) 0.65f else 0.3f),
+                    offset = Offset.Zero,
+                    blurRadius = 18f
+                )
+            ),
+            modifier = Modifier.padding(bottom = 16.dp)
         )
         Text("Главные бета тестеры:", color = Color(0xFFFFD740), fontWeight = FontWeight.Bold, fontSize = 16.sp)
         Text("Дарья, Алиса, Пашк\n", color = subTextColor, fontSize = 16.sp)
         Text("Разрабы:", color = Color(0xFFFF5252), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        Text(
-            "брат моего брата, Лев, Карась, чихуахуа, Алиса, XD450",
-            color = subTextColor, fontSize = 16.sp
-        )
+        Text("брат моего брата, Лев, Карась, чихуахуа, Алиса, XD450", color = subTextColor, fontSize = 16.sp)
         Spacer(modifier = Modifier.height(24.dp))
         Button(
             onClick = onDismiss,
@@ -311,6 +365,7 @@ fun AuthorsDialog(isDarkTheme: Boolean, onDismiss: () -> Unit) {
 fun GameOverDialog(
     score: Int,
     highScore: Int,
+    lives: Int,
     startMode: StartMode,
     isEndlessMode: Boolean,
     isDarkTheme: Boolean,
@@ -353,10 +408,10 @@ fun GameOverDialog(
             )
         }
         Spacer(modifier = Modifier.height(20.dp))
-        Text("Твой счет", color = textColor.copy(alpha = 0.7f), fontSize = 16.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        Text("Твой счёт", color = textColor.copy(alpha = 0.7f), fontSize = 16.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         Text("$score", color = textColor, fontSize = 36.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         Text(
-            text = if (score >= highScore) "Новый рекорд!" else "Рекорд: $highScore",
+            text = if (score > 0 && score >= highScore) "Новый рекорд!" else "Рекорд: $highScore",
             color = Color(0xFFFFD740),
             fontSize = 18.sp,
             modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
@@ -370,7 +425,27 @@ fun GameOverDialog(
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF69F0AE)),
             shape = RoundedCornerShape(12.dp)
         ) {
-            Text("ЕЩЁ ОДНА ЖИЗНЬ", color = Color.Black, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("ЕЩЁ ОДНА ЖИЗНЬ", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.14f), RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Favorite,
+                        contentDescription = "Жизни",
+                        tint = Color(0xFFD32F2F),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text("$lives", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                }
+            }
         }
         Spacer(modifier = Modifier.height(12.dp))
         Button(
@@ -393,6 +468,7 @@ fun ReviveDialog(
     lives: Int,
     isDarkTheme: Boolean,
     promoCodeText: String,
+    isPromoCodeUsed: (String) -> Boolean,
     onPromoCodeChange: (String) -> Unit,
     onActivatePromo: () -> Unit,
     onRevive: () -> Unit,
@@ -400,8 +476,12 @@ fun ReviveDialog(
     onDismiss: () -> Unit
 ) {
     val textColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A)
-    val validCodes = listOf("даша", "алиса", "паша", "2026", "777", "8888")
-    val isCodeValid = validCodes.contains(promoCodeText.trim().lowercase())
+
+    val trimmed = promoCodeText.trim().lowercase()
+    val isInfinite = trimmed == INFINITE_PROMO_CODE
+    val isCodeValid = PROMO_CODES.containsKey(trimmed)
+    val alreadyUsed = isCodeValid && !isInfinite && isPromoCodeUsed(trimmed)
+    val canActivate = isCodeValid && !alreadyUsed
 
     PremiumDialog(isDarkTheme, onDismiss) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -432,11 +512,25 @@ fun ReviveDialog(
         Spacer(modifier = Modifier.height(8.dp))
         Button(
             onClick = onActivatePromo,
+            enabled = canActivate,
             modifier = Modifier.fillMaxWidth().height(40.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = if (isCodeValid) Color(0xFF69F0AE) else Color(0xFF2C2C2C)),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (canActivate) Color(0xFF69F0AE) else Color(0xFF2C2C2C),
+                disabledContainerColor = Color(0xFF2C2C2C)
+            ),
             shape = RoundedCornerShape(8.dp)
         ) {
-            Text("Активировать", color = if (isCodeValid) Color.Black else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            val label = when {
+                alreadyUsed -> "Уже использован"
+                isCodeValid && isInfinite -> "Активировать (∞)"
+                else -> "Активировать"
+            }
+            Text(
+                label,
+                color = if (canActivate) Color.Black else Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
         Spacer(modifier = Modifier.height(24.dp))
         Button(
@@ -451,6 +545,53 @@ fun ReviveDialog(
         Spacer(modifier = Modifier.height(12.dp))
         TextButton(onClick = onBackToMenu, modifier = Modifier.fillMaxWidth()) {
             Text("ВЫЙТИ В ГЛАВНОЕ МЕНЮ", color = textColor.copy(alpha = 0.7f), fontSize = 16.sp)
+        }
+    }
+}
+
+@Composable
+fun AlienDialog(
+    title: String,
+    message: String,
+    isDarkTheme: Boolean,
+    onDismiss: () -> Unit
+) {
+    val subTextColor = if (isDarkTheme) Color.LightGray else Color.DarkGray
+
+    PremiumDialog(isDarkTheme, onDismiss) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier.fillMaxWidth().height(130.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AlienVisitor(onClick = {})
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            title,
+            color = Color(0xFF69F0AE),
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            message,
+            color = subTextColor,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(22.dp))
+        Button(
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF69F0AE)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text("Понял, инопланетянин!", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
     }
 }

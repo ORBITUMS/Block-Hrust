@@ -2,7 +2,9 @@ package com.example.mobilegame
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +22,16 @@ import kotlin.random.Random
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
         setContent {
             MaterialTheme {
                 MainAppRouter()
@@ -49,12 +61,12 @@ fun MainAppRouter() {
     var isStoryMode by remember { mutableStateOf(storage.isStoryMode) }
     var isEndlessMode by remember { mutableStateOf(storage.isEndlessMode) }
 
-    // Временные переопределения для Режима Сюжета
     var storySkin by remember { mutableStateOf<BlockSkin?>(null) }
     var storyRandomColors by remember { mutableStateOf<Boolean?>(null) }
     var storySpeedMult by remember { mutableFloatStateOf(1f) }
     var storyBgSignal by remember { mutableLongStateOf(0L) }
     var lastStoryMilestone by remember { mutableIntStateOf(0) }
+    var storySkinStep by remember { mutableIntStateOf(0) }
 
     val effectiveSkin = if (isStoryMode) storySkin ?: blockSkin else blockSkin
     val effectiveRandomColor = if (isStoryMode) storyRandomColors ?: isRandomColor else isRandomColor
@@ -64,29 +76,45 @@ fun MainAppRouter() {
     var showAuthors by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
 
-    val highScore = remember(currentScreen, showStats) { storage.highScore }
-    val bestScoreRevive = remember(showStats) { storage.bestScoreRevive }
-    val bestScoreNoRevive = remember(showStats) { storage.bestScoreNoRevive }
-    val bestScoreEndless = remember(showStats) { storage.bestScoreEndless }
+    val hasUnfinishedGame = remember(currentScreen, showSettings, startMode, isStoryMode, isEndlessMode) {
+        storage.hasUnfinishedGame
+    }
+    val savedScore = remember(currentScreen, showSettings, startMode, isStoryMode, isEndlessMode) {
+        storage.savedScore
+    }
+    val bestScoreRevive = remember(currentScreen, showStats) { storage.bestScoreRevive }
+    val bestScoreNoRevive = remember(currentScreen, showStats) { storage.bestScoreNoRevive }
+    val bestScoreEndless = remember(currentScreen, showStats) { storage.bestScoreEndless }
     val totalRevives = remember(showStats) { storage.totalRevivesSpent }
     val totalPlayTime = remember(showStats) { storage.totalPlayTime }
 
-    fun resetStoryOverride() {
+    fun resetStoryOverride(initialMilestone: Int = 0) {
         storySkin = null
         storyRandomColors = null
         storySpeedMult = 1f
         storyBgSignal = 0L
-        lastStoryMilestone = 0
+        lastStoryMilestone = initialMilestone
+        storySkinStep = 0
     }
 
-    LaunchedEffect(noSound) {
-        if (noSound) musicManager.pause() else musicManager.resume(noSound = false)
+    fun applySoundSetting(newNoSound: Boolean) {
+        val wasMuted = noSound
+        noSound = newNoSound
+        storage.noSound = newNoSound
+        if (newNoSound) {
+            musicManager.pause()
+        } else {
+            musicManager.resume(noSound = false, startIfEmpty = wasMuted)
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) musicManager.pause()
-            else if (event == Lifecycle.Event.ON_RESUME) musicManager.resume(noSound)
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                musicManager.pause()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                musicManager.resume(noSound)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
@@ -103,11 +131,25 @@ fun MainAppRouter() {
                 Screen.MENU -> {
                     MenuScreen(
                         isDarkTheme = isDarkTheme,
-                        highScore = highScore,
+                        bestScoreEndless = bestScoreEndless,
+                        bestScoreNoRevive = bestScoreNoRevive,
+                        bestScoreRevive = bestScoreRevive,
                         isFallingBgEnabled = isFallingBgEnabled,
                         fallingBgSpeed = fallingBgSpeed,
+                        startMode = startMode,
+                        isStoryMode = isStoryMode,
+                        isEndlessMode = isEndlessMode,
+                        hasUnfinishedGame = hasUnfinishedGame,
+                        savedScore = savedScore,
                         onPlayClick = {
-                            resetStoryOverride()
+                            if (storage.hasUnfinishedGame) {
+                                val resumedScore = storage.savedScore
+                                lastStoryMilestone = resumedScore / 100
+                                musicManager.resetMilestones(resumedScore)
+                            } else {
+                                resetStoryOverride()
+                                musicManager.resetMilestones(0)
+                            }
                             currentScreen = Screen.GAME
                         },
                         onSettingsClick = { showSettings = true },
@@ -126,21 +168,26 @@ fun MainAppRouter() {
                         noSound = noSound,
                         blockSkin = effectiveSkin,
                         startMode = startMode,
+                        isStoryMode = isStoryMode,
                         isEndlessMode = isEndlessMode,
                         fallingBgSpeedMult = effectiveFallingSpeedMult,
                         storyBgSignal = storyBgSignal,
-                        onToggleSound = {
-                            noSound = !noSound
-                            storage.noSound = noSound
-                        },
+                        onToggleSound = { applySoundSetting(!noSound) },
                         onScoreUpdated = { newScore ->
                             musicManager.checkAndPlayForScore(newScore, noSound)
-                            if (isStoryMode && newScore >= 50) {
-                                val currentMilestone = newScore / 50
-                                while (lastStoryMilestone < currentMilestone) {
-                                    lastStoryMilestone++
-                                    val skins = BlockSkin.values()
-                                    storySkin = skins[lastStoryMilestone % skins.size]
+                            if (isStoryMode && newScore >= 100) {
+                                val currentMilestone = newScore / 100
+                                if (currentMilestone > lastStoryMilestone) {
+                                    lastStoryMilestone = currentMilestone
+                                    storySkinStep++
+                                    val skins = BlockSkin.values().filter {
+                                        when (it) {
+                                            BlockSkin.AURORA -> storage.auroraSkinUnlocked
+                                            BlockSkin.PIXEL -> storage.pixelSkinUnlocked
+                                            else -> true
+                                        }
+                                    }
+                                    storySkin = skins[storySkinStep % skins.size]
                                     storyRandomColors = !(storyRandomColors ?: isRandomColor)
                                     storySpeedMult = 0.5f + Random.nextFloat() * 1.5f
                                     storyBgSignal++
@@ -148,7 +195,7 @@ fun MainAppRouter() {
                             }
                         },
                         onGameReset = {
-                            musicManager.resetMilestones()
+                            musicManager.resetMilestones(0)
                             resetStoryOverride()
                         },
                         onBackToMenu = { currentScreen = Screen.MENU }
@@ -167,22 +214,41 @@ fun MainAppRouter() {
             isTrayAnimEnabled = isTrayAnimEnabled,
             isFallingBgEnabled = isFallingBgEnabled,
             blockSkin = blockSkin,
+            auroraSkinUnlocked = storage.auroraSkinUnlocked,
+            pixelSkinUnlocked = storage.pixelSkinUnlocked,
             startMode = startMode,
             isStoryMode = isStoryMode,
             isEndlessMode = isEndlessMode,
+            hasUnfinishedGame = storage.hasUnfinishedGame,
+            savedScore = storage.savedScore,
             fallingBgSpeed = fallingBgSpeed,
             currentTrackNumber = musicManager.currentTrackNumber,
             onRandomColorChange = { v -> isRandomColor = v; storage.isRandomColor = v },
             onThemeChange = { v -> isDarkTheme = v; storage.isDarkTheme = v },
-            onSoundChange = { v -> noSound = v; storage.noSound = v },
+            onSoundChange = { v -> applySoundSetting(v) },
             onRandomBgChange = { v -> isRandomBg = v; storage.isRandomBg = v },
             onTrayAnimChange = { v -> isTrayAnimEnabled = v; storage.isTrayAnimEnabled = v },
             onFallingBgChange = { v -> isFallingBgEnabled = v; storage.isFallingBgEnabled = v },
             onFallingBgSpeedChange = { v -> fallingBgSpeed = v; storage.fallingBgSpeed = v },
             onBlockSkinChange = { v -> blockSkin = v; storage.blockSkin = v },
-            onStartModeChange = { v -> startMode = v; storage.startMode = v },
-            onStoryModeChange = { v -> isStoryMode = v; storage.isStoryMode = v },
-            onEndlessModeChange = { v -> isEndlessMode = v; storage.isEndlessMode = v },
+            onStartModeChange = { v ->
+                startMode = v
+                storage.startMode = v
+                musicManager.resetMilestones(0)
+                resetStoryOverride()
+            },
+            onStoryModeChange = { v ->
+                isStoryMode = v
+                storage.isStoryMode = v
+                musicManager.resetMilestones(0)
+                resetStoryOverride()
+            },
+            onEndlessModeChange = { v ->
+                isEndlessMode = v
+                storage.isEndlessMode = v
+                musicManager.resetMilestones(0)
+                resetStoryOverride()
+            },
             onNextMusicClick = { musicManager.playNextTrack(noSound) },
             onDismiss = { showSettings = false }
         )

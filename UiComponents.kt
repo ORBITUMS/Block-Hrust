@@ -1,9 +1,12 @@
 package com.example.mobilegame
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -15,16 +18,17 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -33,17 +37,23 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -57,6 +67,19 @@ class FallingShape(
     val cells: List<Pair<Int, Int>>,
     val windPhase: Float = Random.nextFloat() * 6.28f
 )
+
+@Composable
+fun rememberAuroraShift(enabled: Boolean): () -> Float {
+    if (!enabled) return { 0f }
+    val infinite = rememberInfiniteTransition(label = "shared_aurora_anim")
+    val shift by infinite.animateFloat(
+        initialValue = -1f,
+        targetValue = 2f,
+        animationSpec = infiniteRepeatable(tween(2500, easing = LinearEasing)),
+        label = "shared_aurora_shift"
+    )
+    return { shift } // <--- Возвращаем лямбду, а не Float
+}
 
 @Composable
 fun FallingBackground(
@@ -175,7 +198,8 @@ fun SkinBlock(
     isDarkTheme: Boolean,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 6.dp,
-    borderWidth: Dp = 2.dp
+    borderWidth: Dp = 2.dp,
+    auroraShift: () -> Float = { 0f } // <--- Теперь это функция
 ) {
     val effectiveColor = if (skin == BlockSkin.MONOCHROME) {
         if (isDarkTheme) Color.White else Color.Black
@@ -221,7 +245,8 @@ fun SkinBlock(
         }
 
         BlockSkin.MONOCHROME -> {
-            val monoBorderColor = if (isDarkTheme) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.85f)
+            val monoBorderColor =
+                if (isDarkTheme) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.85f)
             Box(
                 modifier
                     .background(effectiveColor, radius)
@@ -251,8 +276,16 @@ fun SkinBlock(
                         val eyeColor = Color.Black.copy(alpha = 0.75f)
                         drawCircle(eyeColor, eyeRadius, Offset(size.width * 0.32f, eyeY))
                         drawCircle(eyeColor, eyeRadius, Offset(size.width * 0.68f, eyeY))
-                        drawCircle(Color.White.copy(alpha = 0.8f), eyeRadius * 0.4f, Offset(size.width * 0.34f, eyeY - eyeRadius * 0.3f))
-                        drawCircle(Color.White.copy(alpha = 0.8f), eyeRadius * 0.4f, Offset(size.width * 0.70f, eyeY - eyeRadius * 0.3f))
+                        drawCircle(
+                            Color.White.copy(alpha = 0.8f),
+                            eyeRadius * 0.4f,
+                            Offset(size.width * 0.34f, eyeY - eyeRadius * 0.3f)
+                        )
+                        drawCircle(
+                            Color.White.copy(alpha = 0.8f),
+                            eyeRadius * 0.4f,
+                            Offset(size.width * 0.70f, eyeY - eyeRadius * 0.3f)
+                        )
                     }
             )
         }
@@ -262,7 +295,10 @@ fun SkinBlock(
                 modifier
                     .background(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.75f), effectiveColor.copy(alpha = 0.35f))
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.75f),
+                                effectiveColor.copy(alpha = 0.35f)
+                            )
                         ),
                         shape = radius
                     )
@@ -279,6 +315,311 @@ fun SkinBlock(
                         )
                     }
             )
+        }
+
+        BlockSkin.PIXEL -> {
+            val pixelRadius = RoundedCornerShape(0.dp)
+            Box(
+                modifier
+                    .background(Color.Black, pixelRadius)
+                    .drawWithContent {
+                        val px = size.width / 8f
+
+                        drawRect(
+                            color = effectiveColor,
+                            topLeft = Offset(px, px),
+                            size = Size(size.width - px * 2, size.height - px * 2)
+                        )
+                        drawRect(
+                            color = Color.Black.copy(alpha = 0.35f),
+                            topLeft = Offset(px, size.height - px * 3),
+                            size = Size(size.width - px * 2, px * 2)
+                        )
+                        drawRect(
+                            color = Color.Black.copy(alpha = 0.35f),
+                            topLeft = Offset(size.width - px * 3, px),
+                            size = Size(px * 2, size.height - px * 2)
+                        )
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.45f),
+                            topLeft = Offset(px, px),
+                            size = Size(size.width - px * 2, px)
+                        )
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.45f),
+                            topLeft = Offset(px, px),
+                            size = Size(px, size.height - px * 2)
+                        )
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.8f),
+                            topLeft = Offset(px * 2, px * 2),
+                            size = Size(px * 2, px * 2)
+                        )
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.6f),
+                            topLeft = Offset(px * 4, px * 2),
+                            size = Size(px, px)
+                        )
+                        drawRect(
+                            color = Color.Black.copy(alpha = 0.5f),
+                            topLeft = Offset(size.width - px * 4, size.height - px * 4),
+                            size = Size(px * 2, px * 2)
+                        )
+                    }
+            )
+        }
+
+        BlockSkin.GLASS -> {
+            Box(
+                modifier
+                    .background(effectiveColor.copy(alpha = 0.55f), radius)
+                    .border(2.dp, Color.White.copy(alpha = 0.7f), radius)
+                    .drawWithContent {
+                        drawContent()
+                        drawRoundRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.65f),
+                                    Color.Transparent,
+                                    Color.Transparent
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
+                            ),
+                            topLeft = Offset.Zero,
+                            size = Size(size.width, size.height),
+                            cornerRadius = CornerRadius(cornerRadius.toPx())
+                        )
+                        drawCircle(
+                            Color.White.copy(alpha = 0.85f),
+                            radius = size.width * 0.08f,
+                            center = Offset(size.width * 0.28f, size.height * 0.28f)
+                        )
+                    }
+            )
+        }
+
+        BlockSkin.COMIC -> {
+            Box(
+                modifier
+                    .background(effectiveColor, radius)
+                    .border(3.dp, Color.Black, radius)
+                    .drawWithContent {
+                        drawContent()
+                        drawCircle(
+                            Color.White.copy(alpha = 0.6f),
+                            radius = size.width * 0.18f,
+                            center = Offset(size.width * 0.25f, size.height * 0.2f)
+                        )
+                        val dotR = size.width * 0.055f
+                        val spacing = size.width * 0.16f
+                        for (i in 0..2) {
+                            for (j in 0..2) {
+                                drawCircle(
+                                    Color.Black.copy(alpha = 0.3f),
+                                    radius = dotR * (1f - (i + j) * 0.1f),
+                                    center = Offset(
+                                        size.width * 0.55f + i * spacing,
+                                        size.height * 0.55f + j * spacing
+                                    )
+                                )
+                            }
+                        }
+                    }
+            )
+        }
+
+        BlockSkin.AURORA -> {
+            Box(
+                modifier
+                    .background(effectiveColor, radius)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.4f), radius)
+                    .drawWithContent {
+                        drawContent()
+                        val gradientWidth = size.width * 1.8f
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.55f),
+                                    Color(0xFF00E5FF).copy(alpha = 0.55f),
+                                    Color(0xFFE040FB).copy(alpha = 0.45f),
+                                    Color.Transparent
+                                ),
+                                startX = auroraShift() * gradientWidth - gradientWidth,
+                                endX = auroraShift() * gradientWidth
+                            ),
+                            topLeft = Offset.Zero,
+                            size = Size(size.width, size.height),
+                            cornerRadius = CornerRadius(cornerRadius.toPx())
+                        )
+                    }
+            )
+        }
+    }
+}
+
+@Composable
+fun ComboBadge(
+    combo: Int,
+    isDarkTheme: Boolean,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = combo >= 2,
+        enter = scaleIn(
+            initialScale = 0.75f,
+            animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium)
+        ) + fadeIn(tween(180)),
+        exit = scaleOut(targetScale = 0.8f, animationSpec = tween(180)) + fadeOut(tween(180)),
+        modifier = modifier
+    ) {
+        val accentColor = when {
+            combo >= 5 -> Color(0xFFFF453A)
+            combo >= 3 -> Color(0xFFFF9F0A)
+            else -> Color(0xFF0A84FF)
+        }
+        val bgColor = if (isDarkTheme) {
+            Color(0xFF1C1C1E).copy(alpha = 0.92f)
+        } else {
+            Color.White.copy(alpha = 0.95f)
+        }
+        val borderColor = accentColor.copy(alpha = if (isDarkTheme) 0.55f else 0.45f)
+        val labelColor = if (isDarkTheme) Color.White.copy(alpha = 0.78f) else Color(0xFF3A3A3C)
+
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(bgColor)
+                .border(1.dp, borderColor, RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(accentColor)
+            )
+            Text(
+                text = "Комбо",
+                color = labelColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp
+            )
+            Text(
+                text = "x$combo",
+                color = accentColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.3.sp
+            )
+        }
+    }
+}
+
+@Composable
+fun MacConfirmDialog(
+    title: String,
+    message: String,
+    confirmText: String,
+    cancelText: String = "Отмена",
+    isDarkTheme: Boolean,
+    isDestructive: Boolean = true,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cardBg = if (isDarkTheme) Color(0xFF252527) else Color(0xFFF7F7F9)
+    val borderCol = if (isDarkTheme) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val dividerCol = if (isDarkTheme) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.1f)
+    val titleColor = if (isDarkTheme) Color.White else Color(0xFF1C1C1E)
+    val msgColor = if (isDarkTheme) Color.White.copy(alpha = 0.7f) else Color(0xFF3A3A3C)
+    val confirmColor = if (isDestructive) Color(0xFFFF453A) else Color(0xFF007AFF)
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 270.dp, max = 310.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(cardBg)
+                    .border(0.8.dp, borderCol, RoundedCornerShape(16.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = title,
+                        color = titleColor,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = message,
+                        color = msgColor,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Box(modifier = Modifier.fillMaxWidth().height(0.8.dp).background(dividerCol))
+
+                Row(modifier = Modifier.fillMaxWidth().height(46.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = cancelText,
+                            color = Color(0xFF0A84FF),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Box(modifier = Modifier.width(0.8.dp).fillMaxHeight().background(dividerCol))
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable(onClick = onConfirm),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = confirmText,
+                            color = confirmColor,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -380,7 +721,7 @@ fun ShinyButton(text: String, containerColor: Color, onClick: () -> Unit) {
 
     Box(
         modifier = Modifier
-            .fillMaxWidth(0.72f)
+            .fillMaxWidth(0.76f)
             .height(70.dp)
             .graphicsLayer {
                 scaleX = breatheScale
@@ -425,9 +766,9 @@ fun ShinyButton(text: String, containerColor: Color, onClick: () -> Unit) {
             Text(
                 text = text,
                 color = Color.White,
-                fontSize = 26.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Black,
-                letterSpacing = 2.sp,
+                letterSpacing = 1.5.sp,
                 style = TextStyle(
                     shadow = Shadow(
                         color = Color.Black.copy(alpha = 0.55f),
@@ -442,10 +783,23 @@ fun ShinyButton(text: String, containerColor: Color, onClick: () -> Unit) {
 
 @Composable
 fun PremiumDialog(isDarkTheme: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val cardBg = if (isDarkTheme) Color(0xFF1E1E22).copy(alpha = 0.96f) else Color(0xFFF9F9FB).copy(alpha = 0.98f)
+    val borderColor = if (isDarkTheme) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f)), contentAlignment = Alignment.Center) {
-            Box(modifier = Modifier.padding(24.dp).clip(RoundedCornerShape(24.dp)).border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(24.dp))) {
-                Box(modifier = Modifier.matchParentSize().background(if (isDarkTheme) Color(0xFF1E1E1E).copy(alpha = 0.8f) else Color.White.copy(alpha = 0.8f)).blur(25.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(24.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(cardBg)
+                    .border(1.dp, borderColor, RoundedCornerShape(24.dp))
+            ) {
                 Column(
                     modifier = Modifier
                         .padding(24.dp)
@@ -459,12 +813,28 @@ fun PremiumDialog(isDarkTheme: Boolean, onDismiss: () -> Unit, content: @Composa
 @Composable
 fun SkinPicker(
     currentSkin: BlockSkin,
+    unlockedSkins: Set<BlockSkin>,
     isDarkTheme: Boolean,
     onSkinChange: (BlockSkin) -> Unit
 ) {
     val textColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A)
-    val bubbleBg = if (isDarkTheme) Color.Black.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.5f)
+    val bubbleBg = if (isDarkTheme) Color.Black.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.7f)
     val bubbleBorder = if (isDarkTheme) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.1f)
+
+    val allSkins = remember { BlockSkin.values().toList() }
+    var previewSkin by remember(currentSkin) { mutableStateOf(currentSkin) }
+    var lockedNotice by remember { mutableStateOf(false) }
+
+    val previewIndex = allSkins.indexOf(previewSkin).coerceAtLeast(0)
+    val isPreviewLocked = previewSkin !in unlockedSkins
+    val auroraShift = rememberAuroraShift(enabled = previewSkin == BlockSkin.AURORA)
+
+    LaunchedEffect(lockedNotice) {
+        if (lockedNotice) {
+            delay(1800)
+            lockedNotice = false
+        }
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
@@ -476,23 +846,38 @@ fun SkinPicker(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(bubbleBg, RoundedCornerShape(50))
-                .border(1.dp, bubbleBorder, RoundedCornerShape(50))
-                .padding(horizontal = 4.dp, vertical = 8.dp),
+                .background(bubbleBg, RoundedCornerShape(24.dp))
+                .border(1.dp, bubbleBorder, RoundedCornerShape(24.dp))
+                .padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = {
-                val all = BlockSkin.values()
-                val idx = (currentSkin.ordinal - 1 + all.size) % all.size
-                onSkinChange(all[idx])
+                val idx = (previewIndex - 1 + allSkins.size) % allSkins.size
+                val next = allSkins[idx]
+                previewSkin = next
+                if (next in unlockedSkins) {
+                    lockedNotice = false
+                    onSkinChange(next)
+                }
             }) {
                 Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Предыдущий скин", tint = textColor)
             }
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        if (isPreviewLocked) {
+                            lockedNotice = true
+                        } else {
+                            onSkinChange(previewSkin)
+                        }
+                    }
             ) {
                 Box(
                     modifier = Modifier
@@ -500,7 +885,7 @@ fun SkinPicker(
                         .clip(RoundedCornerShape(50))
                 ) {
                     AnimatedContent(
-                        targetState = currentSkin,
+                        targetState = previewSkin,
                         transitionSpec = {
                             val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
                             (
@@ -518,37 +903,72 @@ fun SkinPicker(
                         label = "skin_transition",
                         modifier = Modifier.fillMaxSize()
                     ) { skin ->
+                        val skinLocked = skin !in unlockedSkins
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
                             val previewColor = GAME_COLORS[skin.ordinal % GAME_COLORS.size]
-                            Box(modifier = Modifier.size(44.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .graphicsLayer { alpha = if (skinLocked) 0.3f else 1f }
+                            ) {
                                 SkinBlock(
                                     color = previewColor,
                                     skin = skin,
                                     isDarkTheme = isDarkTheme,
                                     modifier = Modifier.fillMaxSize(),
                                     cornerRadius = 8.dp,
-                                    borderWidth = 2.dp
+                                    borderWidth = 2.dp,
+                                    auroraShift = auroraShift
                                 )
+                            }
+                            if (skinLocked) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Заблокировано",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    currentSkin.displayName,
-                    color = textColor,
+                    previewSkin.displayName,
+                    color = if (isPreviewLocked) textColor.copy(alpha = 0.55f) else textColor,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
+                if (isPreviewLocked) {
+                    Text(
+                        text = if (lockedNotice) "Скин недоступен" else previewSkin.lockHint,
+                        color = if (lockedNotice) Color(0xFFFF453A) else textColor.copy(alpha = 0.5f),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                    )
+                }
             }
 
             IconButton(onClick = {
-                val all = BlockSkin.values()
-                val idx = (currentSkin.ordinal + 1) % all.size
-                onSkinChange(all[idx])
+                val idx = (previewIndex + 1) % allSkins.size
+                val next = allSkins[idx]
+                previewSkin = next
+                if (next in unlockedSkins) {
+                    lockedNotice = false
+                    onSkinChange(next)
+                }
             }) {
                 Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Следующий скин", tint = textColor)
             }
@@ -637,4 +1057,171 @@ fun AppleSectionLabel(text: String, isDarkTheme: Boolean) {
         letterSpacing = 0.4.sp,
         modifier = Modifier.padding(bottom = 6.dp)
     )
+}
+
+@Composable
+fun AlienVisitor(
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {}
+) {
+    val infinite = rememberInfiniteTransition(label = "alien_anim")
+
+    val bounce by infinite.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bounce"
+    )
+    val glowAlpha by infinite.animateFloat(
+        initialValue = 0.3f, targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+        label = "glow"
+    )
+    val antennaWiggle by infinite.animateFloat(
+        initialValue = -1f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
+        label = "wiggle"
+    )
+    val blink by infinite.animateFloat(
+        initialValue = 1f, targetValue = 0.05f,
+        animationSpec = infiniteRepeatable(
+            tween(200, delayMillis = 2000, easing = LinearEasing),
+            RepeatMode.Reverse
+        ),
+        label = "blink"
+    )
+    val sparkle by infinite.animateFloat(
+        initialValue = 0f, targetValue = (2 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(3000, easing = LinearEasing)),
+        label = "sparkle"
+    )
+    val sway by infinite.animateFloat(
+        initialValue = -2f, targetValue = 2f,
+        animationSpec = infiniteRepeatable(tween(2000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "sway"
+    )
+
+    val density = LocalDensity.current
+    val bounceOffset = with(density) { 6.dp.toPx() } * sin(bounce * 2 * PI.toFloat())
+
+    Box(
+        modifier = modifier
+            .size(140.dp)
+            .graphicsLayer {
+                translationY = bounceOffset
+                rotationZ = sway
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height * 0.62f
+            val bodyRadius = size.minDimension * 0.27f
+
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF69F0AE).copy(alpha = glowAlpha * 0.55f),
+                        Color(0xFF69F0AE).copy(alpha = 0f)
+                    ),
+                    center = Offset(cx, cy),
+                    radius = size.minDimension * 0.6f
+                ),
+                radius = size.minDimension * 0.6f,
+                center = Offset(cx, cy)
+            )
+
+            for (i in 0 until 6) {
+                val angle = sparkle + i * (2 * PI.toFloat() / 6f)
+                val dist = size.minDimension * 0.42f
+                val sx = cx + cos(angle) * dist
+                val sy = cy + sin(angle) * dist
+                val alpha = (sin(angle * 2) * 0.5f + 0.5f).coerceIn(0f, 1f)
+                drawCircle(
+                    color = Color(0xFFFFD740).copy(alpha = alpha * 0.85f),
+                    radius = 3f,
+                    center = Offset(sx, sy)
+                )
+            }
+
+            val antennaLen = bodyRadius * 0.85f
+            val leftTop = Offset(cx - bodyRadius * 0.5f, cy - bodyRadius * 0.9f)
+            val leftEnd = Offset(
+                cx - bodyRadius * 0.7f + antennaWiggle * 8f,
+                cy - bodyRadius * 0.9f - antennaLen
+            )
+            drawLine(
+                color = Color(0xFF69F0AE),
+                start = leftTop,
+                end = leftEnd,
+                strokeWidth = 5f,
+                cap = StrokeCap.Round
+            )
+            drawCircle(Color(0xFFFFEB3B).copy(alpha = 0.5f), 12f, leftEnd)
+            drawCircle(Color(0xFFFFD740), 7f, leftEnd)
+
+            val rightTop = Offset(cx + bodyRadius * 0.5f, cy - bodyRadius * 0.9f)
+            val rightEnd = Offset(
+                cx + bodyRadius * 0.7f - antennaWiggle * 8f,
+                cy - bodyRadius * 0.9f - antennaLen
+            )
+            drawLine(
+                color = Color(0xFF69F0AE),
+                start = rightTop,
+                end = rightEnd,
+                strokeWidth = 5f,
+                cap = StrokeCap.Round
+            )
+            drawCircle(Color(0xFFFFEB3B).copy(alpha = 0.5f), 12f, rightEnd)
+            drawCircle(Color(0xFFFFD740), 7f, rightEnd)
+
+            drawOval(
+                color = Color(0xFF69F0AE),
+                topLeft = Offset(cx - bodyRadius, cy - bodyRadius * 0.9f),
+                size = Size(bodyRadius * 2, bodyRadius * 1.9f)
+            )
+            drawOval(
+                color = Color(0xFFB9F6CA).copy(alpha = 0.55f),
+                topLeft = Offset(cx - bodyRadius * 0.65f, cy - bodyRadius * 0.55f),
+                size = Size(bodyRadius * 0.75f, bodyRadius * 0.55f)
+            )
+
+            val eyeY = cy - bodyRadius * 0.15f
+            val eyeW = bodyRadius * 0.5f
+            val eyeH = bodyRadius * 0.55f * blink
+            drawOval(
+                color = Color(0xFF1A1A1A),
+                topLeft = Offset(cx - bodyRadius * 0.6f, eyeY - eyeH / 2),
+                size = Size(eyeW, eyeH)
+            )
+            drawOval(
+                color = Color(0xFF1A1A1A),
+                topLeft = Offset(cx + bodyRadius * 0.1f, eyeY - eyeH / 2),
+                size = Size(eyeW, eyeH)
+            )
+            if (blink > 0.5f) {
+                drawCircle(Color.White, bodyRadius * 0.09f, Offset(cx - bodyRadius * 0.42f, eyeY - bodyRadius * 0.15f))
+                drawCircle(Color.White, bodyRadius * 0.09f, Offset(cx + bodyRadius * 0.28f, eyeY - bodyRadius * 0.15f))
+            }
+
+            drawArc(
+                color = Color(0xFF1A1A1A),
+                startAngle = 25f, sweepAngle = 160f, useCenter = false,
+                topLeft = Offset(cx - bodyRadius * 0.35f, cy + bodyRadius * 0.15f),
+                size = Size(bodyRadius * 0.7f, bodyRadius * 0.4f),
+                style = Stroke(width = 4f, cap = StrokeCap.Round)
+            )
+
+            drawCircle(
+                Color(0xFFFF4081).copy(alpha = 0.5f),
+                bodyRadius * 0.15f,
+                Offset(cx - bodyRadius * 0.65f, cy + bodyRadius * 0.2f)
+            )
+            drawCircle(
+                Color(0xFFFF4081).copy(alpha = 0.5f),
+                bodyRadius * 0.15f,
+                Offset(cx + bodyRadius * 0.65f, cy + bodyRadius * 0.2f)
+            )
+        }
+    }
 }

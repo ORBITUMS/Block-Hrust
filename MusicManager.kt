@@ -8,15 +8,17 @@ import androidx.compose.runtime.setValue
 import kotlin.random.Random
 
 class MusicManager(private val context: Context) {
+    private val prefs = context.getSharedPreferences("music_prefs", Context.MODE_PRIVATE)
     private val tracks = listOf(
         R.raw.music_bg1, R.raw.music_bg2, R.raw.music_bg3, R.raw.music_bg4, R.raw.music_bg5
     )
 
     private var player: MediaPlayer? = null
     private var musicLockoutUntil: Long = 0L
-    private var triggeredMilestones: Set<Int> = emptySet()
+    private var lastMilestoneStep: Int = 0
+    private var savedPositionMs: Int = prefs.getInt("music_pos", 0)
 
-    var currentTrackIndex by mutableIntStateOf(-1)
+    var currentTrackIndex by mutableIntStateOf(prefs.getInt("music_track", -1))
         private set
 
     val currentTrackNumber: Int
@@ -31,9 +33,14 @@ class MusicManager(private val context: Context) {
         player?.pause()
     }
 
-    fun resume(noSound: Boolean) {
-        if (!noSound && player != null && player?.isPlaying == false) {
-            player?.start()
+    fun resume(noSound: Boolean, startIfEmpty: Boolean = false) {
+        if (noSound) return
+        if (player != null) {
+            if (player?.isPlaying == false) {
+                player?.start()
+            }
+        } else if (startIfEmpty) {
+            playNextTrack(noSound = false)
         }
     }
 
@@ -54,10 +61,9 @@ class MusicManager(private val context: Context) {
 
     fun checkAndPlayForScore(currentScore: Int, noSound: Boolean) {
         if (noSound) return
-        val milestones = listOf(50, 100, 200, 300, 400)
-        val newlyReached = milestones.filter { currentScore >= it && it !in triggeredMilestones }
-        if (newlyReached.isNotEmpty()) {
-            triggeredMilestones = triggeredMilestones + newlyReached
+        val currentStep = currentScore / 200
+        if (currentStep > lastMilestoneStep) {
+            lastMilestoneStep = currentStep
             if (player?.isPlaying != true &&
                 Random.nextFloat() <= 0.8f &&
                 System.currentTimeMillis() > musicLockoutUntil
@@ -67,7 +73,7 @@ class MusicManager(private val context: Context) {
         }
     }
 
-    fun resetMilestones() {
-        triggeredMilestones = emptySet()
+    fun resetMilestones(initialScore: Int = 0) {
+        lastMilestoneStep = initialScore / 200
     }
 }
