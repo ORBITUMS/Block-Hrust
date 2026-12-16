@@ -11,6 +11,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
@@ -31,9 +33,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -51,7 +57,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.random.Random
 
 private data class PendingSaveState(
@@ -61,20 +70,49 @@ private data class PendingSaveState(
     val isGameOver: Boolean,
     val hasUsedRevive: Boolean,
     val comboStreak: Int,
-    val hasMadeMove: Boolean
+    val hasMadeMove: Boolean,
+    val specialCells: Map<Pair<Int, Int>, SpecialCell>
+)
+
+private data class IceShard(
+    val angle: Float,
+    val speed: Float,
+    val sizePx: Float,
+    val rotSpeed: Float,
+    val isWhite: Boolean
+)
+
+private data class IceShardBurst(
+    val id: Long = System.nanoTime(),
+    val x: Float,
+    val y: Float,
+    val shards: List<IceShard> = List(7) { idx ->
+        val baseAngle = (idx * (2.0 * PI / 7.0)).toFloat()
+        IceShard(
+            angle = baseAngle + Random.nextFloat() * 0.55f - 0.27f,
+            speed = 42f + Random.nextFloat() * 58f,
+            sizePx = 6f + Random.nextFloat() * 6f,
+            rotSpeed = Random.nextFloat() * 280f - 140f,
+            isWhite = idx % 2 == 0
+        )
+    }
 )
 
 @SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
 fun BlockBlastGame(
     storage: GameStorage,
+    sfx: SoundEffectsManager,
     isRandomColor: Boolean,
     isDarkTheme: Boolean,
     isRandomBg: Boolean,
     isTrayAnimEnabled: Boolean,
     isFallingBgEnabled: Boolean,
     noSound: Boolean,
+    noSfx: Boolean,
     blockSkin: BlockSkin,
+    selectedPetSkin: PetSkin,
+    isTrayPetEnabled: Boolean,
     startMode: StartMode,
     isStoryMode: Boolean,
     isEndlessMode: Boolean,
@@ -82,17 +120,23 @@ fun BlockBlastGame(
     storyBgSignal: Long,
     onToggleSound: () -> Unit,
     onScoreUpdated: (Int) -> Unit,
+    onBonusBankPoints: (Int) -> Unit,
+    onPetClick: () -> Unit,
+    onUnlockAchievement: (Achievement) -> Unit,
     onGameReset: () -> Unit,
     onBackToMenu: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val textColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A)
+    val playClick = LocalPlayClick.current
+    val playAlienTalk = LocalPlayAlienTalk.current
 
     val currentIsRandomColor by rememberUpdatedState(isRandomColor)
     val currentIsEndlessMode by rememberUpdatedState(isEndlessMode)
     val currentIsStoryMode by rememberUpdatedState(isStoryMode)
     val currentStartMode by rememberUpdatedState(startMode)
+    val currentNoSfx by rememberUpdatedState(noSfx)
 
     val savedState = remember { storage.loadGameState() }
     val boardSize = 8
@@ -117,6 +161,8 @@ fun BlockBlastGame(
     var trayPieces by remember { mutableStateOf(initialTray) }
     var comboStreak by remember { mutableIntStateOf(savedState?.comboStreak ?: 0) }
     var hasMadeMove by remember { mutableStateOf(savedState?.hasMadeMove ?: false) }
+    var bankedScoreThisRun by remember { mutableIntStateOf(savedState?.bankedScore ?: 0) }
+    var lastEarnedPoints by remember { mutableIntStateOf(0) }
 
     var isGameOver by remember { mutableStateOf(false) }
     var hasUsedRevive by remember { mutableStateOf(savedState?.hasUsedRevive ?: false) }
@@ -125,17 +171,19 @@ fun BlockBlastGame(
     }
 
     var lives by remember { mutableIntStateOf(storage.lives) }
-    var showReviveDialog by remember { mutableStateOf(false) }
-    var promoCodeText by remember { mutableStateOf("") }
 
-    // --- Инопланетянин ---
+    val initialSpecials: Map<Pair<Int, Int>, SpecialCell> = savedState?.specialCells ?: emptyMap()
+    var specialCells by remember { mutableStateOf(initialSpecials) }
+    var iceBursts by remember { mutableStateOf(emptyList<IceShardBurst>()) }
+
+    // Инопланетянин
     var showAlien by remember { mutableStateOf(false) }
     var alienTriggered by remember { mutableStateOf(false) }
     var showAlienDialog by remember { mutableStateOf(false) }
     var alienDialogTitle by remember { mutableStateOf("") }
     var alienDialogMessage by remember { mutableStateOf("") }
 
-    // --- Временный пиксельный скин ---
+    // Временный пиксельный скин
     var pixelCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     var draggedPiece by remember { mutableStateOf<Piece?>(null) }
@@ -169,7 +217,9 @@ fun BlockBlastGame(
     var isPreviewValid by remember { mutableStateOf(false) }
     var previewClearingCells by remember { mutableStateOf<Set<Pair<Int, Int>>>(emptySet()) }
 
-    val auroraShift = rememberAuroraShift(enabled = blockSkin == BlockSkin.AURORA)
+    val auroraShift = rememberAuroraShift(
+        enabled = blockSkin == BlockSkin.AURORA || blockSkin == BlockSkin.DIAMOND
+    )
 
     val animatedSpeedMult by animateFloatAsState(
         targetValue = fallingBgSpeedMult,
@@ -183,11 +233,25 @@ fun BlockBlastGame(
         }
     }
 
+    fun bankEarnedPoints(currentScore: Int = score) {
+        val earned = (currentScore - bankedScoreThisRun).coerceAtLeast(0)
+        if (earned > 0) {
+            onBonusBankPoints(earned)
+            bankedScoreThisRun = currentScore
+            lastEarnedPoints = earned
+        } else {
+            lastEarnedPoints = 0
+        }
+    }
+
     fun saveConsistentState() {
         val pending = pendingSave
         if (pending != null) {
             if (pending.score > 0) {
                 modeHighScore = storage.updateBestScore(pending.score, currentIsEndlessMode, pending.hasUsedRevive)
+            }
+            if (pending.isGameOver) {
+                bankEarnedPoints(pending.score)
             }
             storage.saveGameState(
                 pending.board,
@@ -196,11 +260,23 @@ fun BlockBlastGame(
                 pending.isGameOver,
                 pending.hasUsedRevive,
                 pending.comboStreak,
-                pending.hasMadeMove
+                pending.hasMadeMove,
+                bankedScoreThisRun,
+                pending.specialCells
             )
         } else {
             persistCurrentBest()
-            storage.saveGameState(board, score, trayPieces, isGameOver, hasUsedRevive, comboStreak, hasMadeMove)
+            storage.saveGameState(
+                board,
+                score,
+                trayPieces,
+                isGameOver,
+                hasUsedRevive,
+                comboStreak,
+                hasMadeMove,
+                bankedScoreThisRun,
+                specialCells
+            )
         }
     }
 
@@ -213,7 +289,6 @@ fun BlockBlastGame(
         }
     }
 
-    // Инопланетянин появляется только в Сюжете + Классике, при 1000+ очках, и только один раз
     LaunchedEffect(score) {
         if (score >= 1000 && !alienTriggered && !isGameOver &&
             isStoryMode && startMode == StartMode.CLASSIC &&
@@ -221,6 +296,7 @@ fun BlockBlastGame(
         ) {
             alienTriggered = true
             showAlien = true
+            playAlienTalk()
             delay(4000)
             if (showAlien && !showAlienDialog) {
                 showAlien = false
@@ -252,10 +328,10 @@ fun BlockBlastGame(
     }
 
     BackHandler {
-        when {
-            showAlienDialog -> showAlienDialog = false
-            showReviveDialog -> showReviveDialog = false
-            else -> exitToMenu()
+        if (showAlienDialog) {
+            showAlienDialog = false
+        } else {
+            exitToMenu()
         }
     }
 
@@ -280,6 +356,11 @@ fun BlockBlastGame(
         pendingSave = null
         droppingPiece = null
         animatingCells = emptySet()
+        specialCells = emptyMap()
+        iceBursts = emptyList()
+        bankEarnedPoints()
+        bankedScoreThisRun = 0
+        lastEarnedPoints = 0
 
         persistCurrentBest()
         if (currentStartMode == StartMode.ARCADE) {
@@ -296,7 +377,6 @@ fun BlockBlastGame(
         hasMadeMove = false
         lastBgMilestone = 0
         isGameOver = false
-        showReviveDialog = false
         hasUsedRevive = false
         modeHighScore = storage.getBestScoreForMode(currentIsEndlessMode, hasUsedRevive = false)
         alienTriggered = false
@@ -326,20 +406,33 @@ fun BlockBlastGame(
                     if (Random.nextBoolean()) newBoard[r][c] = null
                 }
             }
+            val nextSpecials = specialCells.filterKeys { (r, c) -> newBoard[r][c] != null }
+            specialCells = nextSpecials
             board = newBoard
             trayPieces = generateSolvableTray(newBoard)
             isGameOver = false
-            showReviveDialog = false
             hasUsedRevive = true
             comboStreak = 0
             pixelCell = null
             modeHighScore = storage.updateBestScore(score, currentIsEndlessMode, hasUsedRevive = true)
-            storage.saveGameState(board, score, trayPieces, isGameOver = false, hasUsedRevive = true, comboStreak = 0, hasMadeMove = true)
+            storage.saveGameState(
+                board,
+                score,
+                trayPieces,
+                isGameOver = false,
+                hasUsedRevive = true,
+                comboStreak = 0,
+                hasMadeMove = true,
+                bankedScore = bankedScoreThisRun,
+                specialCells = nextSpecials
+            )
         }
     }
 
     fun handleAlienClick() {
         showAlien = false
+        playAlienTalk()
+        onUnlockAchievement(Achievement.ALIEN_MEET)
         if (storage.auroraSkinUnlocked) {
             alienDialogTitle = "Даров"
             alienDialogMessage = "кд? как жизнь?"
@@ -353,8 +446,8 @@ fun BlockBlastGame(
         } else {
             storage.auroraSkinUnlocked = true
             storage.hasAlienVisited = true
-            alienDialogTitle = "Йоу, ОГО"
-            alienDialogMessage = "Ты набил $score очков в Сюжете + Классике без возрождений! Дарю тебе своё сияние. Носи с гордостью!"
+            alienDialogTitle = "Йоу, ого"
+            alienDialogMessage = "Ты уже здесь на $score? Дарю тебе своё сияние. Носи с гордостью!"
         }
         showAlienDialog = true
     }
@@ -368,9 +461,37 @@ fun BlockBlastGame(
 
         val r = Random.nextInt(8)
         val c = Random.nextInt(8)
-        if (board[r][c] == null) return
+        if (board[r][c] == null || specialCells.containsKey(r to c)) return
 
         pixelCell = r to c
+    }
+
+    fun maybeSpawnStorySpecialCell(
+        currentBoard: Array<Array<Color?>>,
+        currentSpecials: Map<Pair<Int, Int>, SpecialCell>
+    ): Map<Pair<Int, Int>, SpecialCell> {
+        if (!currentIsStoryMode || isGameOver) return currentSpecials
+        if (currentSpecials.size >= 2) return currentSpecials
+        if (Random.nextFloat() >= 0.18f) return currentSpecials
+
+        val occupied = mutableListOf<Pair<Int, Int>>()
+        for (r in 0 until 8) {
+            for (c in 0 until 8) {
+                val coord = r to c
+                if (currentBoard[r][c] != null && coord != pixelCell && !currentSpecials.containsKey(coord)) {
+                    occupied.add(coord)
+                }
+            }
+        }
+        if (occupied.isEmpty()) return currentSpecials
+
+        val target = occupied.random()
+        val cell = if (Random.nextBoolean()) {
+            SpecialCell(SpecialCellType.FROZEN)
+        } else {
+            SpecialCell(SpecialCellType.STAR, movesLeft = 5)
+        }
+        return currentSpecials + (target to cell)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(currentBg)) {
@@ -378,6 +499,7 @@ fun BlockBlastGame(
         val cellSizeDp = ((boardAvailable - 16.dp - spacingDp * 7) / 8f).coerceIn(26.dp, 48.dp)
 
         val density = LocalDensity.current
+        val cellPx = with(density) { cellSizeDp.toPx() }
         val stepPx = with(density) { (cellSizeDp + spacingDp).toPx() }
         val spacingPx = with(density) { spacingDp.toPx() }
         val liftOffsetPx = with(density) { 150.dp.toPx() }
@@ -388,7 +510,50 @@ fun BlockBlastGame(
 
             val actualBoard = board.map { it.clone() }.toTypedArray()
             placePiece(actualBoard, p, targetRow, targetCol)
-            val (clearedBoard, linesCleared, clearedCoords) = clearLinesWithCoords(actualBoard)
+            val (rawClearedBoard, linesCleared, clearedCoords) = clearLinesWithCoords(actualBoard)
+
+            val clearedBoard = rawClearedBoard.map { it.clone() }.toTypedArray()
+            val updatedSpecials = specialCells.toMutableMap()
+            val brokenIceCoords = mutableListOf<Pair<Int, Int>>()
+            val collectedStarRewards = mutableListOf<Pair<Pair<Int, Int>, Int>>()
+            val visualClearCoords = clearedCoords.toMutableSet()
+
+            if (linesCleared > 0) {
+                for (coord in clearedCoords) {
+                    val spec = updatedSpecials[coord]
+                    when (spec?.type) {
+                        SpecialCellType.FROZEN -> {
+                            updatedSpecials.remove(coord)
+                            clearedBoard[coord.first][coord.second] = actualBoard[coord.first][coord.second]
+                            visualClearCoords.remove(coord)
+                            brokenIceCoords.add(coord)
+                        }
+                        SpecialCellType.STAR -> {
+                            updatedSpecials.remove(coord)
+                            val bonus = Random.nextInt(50, 101)
+                            collectedStarRewards.add(coord to bonus)
+                        }
+                        null -> {}
+                    }
+                }
+            }
+
+            val iterator = updatedSpecials.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val (r, c) = entry.key
+                if (clearedBoard[r][c] == null) {
+                    iterator.remove()
+                } else if (entry.value.type == SpecialCellType.STAR) {
+                    val nextMoves = entry.value.movesLeft - 1
+                    if (nextMoves <= 0) {
+                        iterator.remove()
+                    } else {
+                        entry.setValue(entry.value.copy(movesLeft = nextMoves))
+                    }
+                }
+            }
+
             val freeCells = clearedBoard.flatten().count { it == null }
 
             val mutableTray = trayPieces.toMutableList()
@@ -407,8 +572,8 @@ fun BlockBlastGame(
             val nextScore = score + addedScore
             val finalBoard = if (linesCleared > 0) changeBoardColors(clearedBoard, currentIsRandomColor) else actualBoard
             val nextGameOver = !canAnyPieceBePlaced(finalBoard, nextTray)
+            val nextSpecialsMap = updatedSpecials.toMap()
 
-            // Сохраняем итоговое состояние заранее, чтобы сворачивание во время анимации не ломало доску
             pendingSave = PendingSaveState(
                 board = finalBoard,
                 score = nextScore,
@@ -416,7 +581,8 @@ fun BlockBlastGame(
                 isGameOver = nextGameOver,
                 hasUsedRevive = hasUsedRevive,
                 comboStreak = nextCombo,
-                hasMadeMove = true
+                hasMadeMove = true,
+                specialCells = nextSpecialsMap
             )
 
             trayPieces = nextTray
@@ -433,6 +599,7 @@ fun BlockBlastGame(
                     droppingTopLeft.value = value
                 }
                 droppingPiece = null
+                sfx.playPlace(currentNoSfx)
 
                 val currentPixel = pixelCell
                 if (currentPixel != null) {
@@ -448,11 +615,45 @@ fun BlockBlastGame(
                 comboStreak = nextCombo
 
                 if (linesCleared > 0) {
+                    sfx.playLineClear(nextCombo, currentNoSfx)
                     score = nextScore
                     modeHighScore = storage.updateBestScore(score, currentIsEndlessMode, hasUsedRevive)
 
+                    onUnlockAchievement(Achievement.FIRST_CLEAR)
+                    if (nextCombo >= 5) onUnlockAchievement(Achievement.COMBO_5)
+                    if (isAllClear) onUnlockAchievement(Achievement.ALL_CLEAR)
+                    if (nextScore >= 2000) onUnlockAchievement(Achievement.SCORE_2000)
+
+                    // Ледяные осколки вместо текста «Лёд разбит!»
+                    if (brokenIceCoords.isNotEmpty()) {
+                        sfx.playIceCrack(currentNoSfx)
+                        onUnlockAchievement(Achievement.ICE_BREAKER)
+                        val newBursts = brokenIceCoords.map { coord ->
+                            IceShardBurst(
+                                x = gridOrigin.x + coord.second * stepPx + cellPx / 2f,
+                                y = gridOrigin.y + coord.first * stepPx + cellPx / 2f
+                            )
+                        }
+                        iceBursts = iceBursts + newBursts
+                    }
+
+                    if (collectedStarRewards.isNotEmpty()) {
+                        sfx.playStarCollect(currentNoSfx)
+                        onUnlockAchievement(Achievement.STAR_CATCHER)
+                        collectedStarRewards.forEach { (coord, bonus) ->
+                            onBonusBankPoints(bonus)
+                            floatingScores = floatingScores + FloatingScore(
+                                text = "★ +$bonus",
+                                x = gridOrigin.x + coord.second * stepPx,
+                                y = gridOrigin.y + coord.first * stepPx,
+                                color = Color(0xFFFFD740)
+                            )
+                        }
+                    }
+
                     board = actualBoard
-                    animatingCells = clearedCoords
+                    animatingCells = visualClearCoords
+                    specialCells = nextSpecialsMap
 
                     if (clearedCoords.isNotEmpty()) {
                         val avgR = clearedCoords.map { it.first }.average()
@@ -471,18 +672,30 @@ fun BlockBlastGame(
                     delay(350)
                     board = finalBoard
                     animatingCells = emptySet()
+                    val finalSpecials = maybeSpawnStorySpecialCell(finalBoard, nextSpecialsMap)
+                    specialCells = finalSpecials
                     delay(650)
                     isGameOver = nextGameOver
+                    if (nextGameOver) bankEarnedPoints(score)
                     pendingSave = null
                     persistCurrentBest()
-                    storage.saveGameState(board, score, trayPieces, isGameOver, hasUsedRevive, comboStreak, hasMadeMove)
+                    storage.saveGameState(
+                        board, score, trayPieces, isGameOver, hasUsedRevive,
+                        comboStreak, hasMadeMove, bankedScoreThisRun, finalSpecials
+                    )
                     maybeSpawnPixelCell()
                 } else {
                     board = finalBoard
+                    val finalSpecials = maybeSpawnStorySpecialCell(finalBoard, nextSpecialsMap)
+                    specialCells = finalSpecials
                     isGameOver = nextGameOver
+                    if (nextGameOver) bankEarnedPoints(score)
                     pendingSave = null
                     persistCurrentBest()
-                    storage.saveGameState(board, score, trayPieces, isGameOver, hasUsedRevive, comboStreak, hasMadeMove)
+                    storage.saveGameState(
+                        board, score, trayPieces, isGameOver, hasUsedRevive,
+                        comboStreak, hasMadeMove, bankedScoreThisRun, finalSpecials
+                    )
                     maybeSpawnPixelCell()
                 }
             }
@@ -505,40 +718,56 @@ fun BlockBlastGame(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = { exitToMenu() },
-                        modifier = Modifier.background(if (isDarkTheme) Color(0xFF2C2C2C) else Color(0xFFD1D5DB), shape = CircleShape).size(48.dp)
+                        onClick = { playClick(); exitToMenu() },
+                        modifier = Modifier.background(
+                            if (isDarkTheme) Color(0xFF2C2C2C) else Color(0xFFD1D5DB),
+                            shape = CircleShape
+                        ).size(48.dp)
                     ) {
                         Icon(Icons.Default.Home, contentDescription = "Меню", tint = textColor)
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         IconButton(
-                            onClick = onToggleSound,
-                            modifier = Modifier.background(if (isDarkTheme) Color(0xFF2C2C2C) else Color(0xFFD1D5DB), shape = CircleShape).size(48.dp)
+                            onClick = { playClick(); onToggleSound() },
+                            modifier = Modifier.background(
+                                if (isDarkTheme) Color(0xFF2C2C2C) else Color(0xFFD1D5DB),
+                                shape = CircleShape
+                            ).size(48.dp)
                         ) {
                             Icon(
-                                imageVector = if (noSound) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                imageVector = if (noSound && noSfx) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                                 contentDescription = "Звук",
                                 tint = textColor
                             )
                         }
                         IconButton(
-                            onClick = { resetGame() },
-                            modifier = Modifier.background(if (isDarkTheme) Color(0xFF2C2C2C) else Color(0xFFD1D5DB), shape = CircleShape).size(48.dp)
+                            onClick = { playClick(); resetGame() },
+                            modifier = Modifier.background(
+                                if (isDarkTheme) Color(0xFF2C2C2C) else Color(0xFFD1D5DB),
+                                shape = CircleShape
+                            ).size(48.dp)
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = "Ресет", tint = textColor)
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                CombinedScoreBubble(score = score, highScore = modeHighScore, isDarkTheme = isDarkTheme)
+                CombinedScoreBubble(
+                    score = score,
+                    highScore = modeHighScore,
+                    isDarkTheme = isDarkTheme
+                )
                 Spacer(modifier = Modifier.height(10.dp))
                 Box(
                     modifier = Modifier.height(32.dp),
@@ -558,6 +787,7 @@ fun BlockBlastGame(
                 draggedPiece = draggedPiece,
                 animatingCells = animatingCells,
                 pixelCell = pixelCell,
+                specialCells = specialCells,
                 onGridPositioned = { offset -> gridOrigin = offset },
                 skin = blockSkin,
                 isDarkTheme = isDarkTheme,
@@ -566,117 +796,137 @@ fun BlockBlastGame(
 
             val itemsToShow = if (isTrayAnimEnabled) trayPieces.filterNotNull() else trayPieces
 
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp)
-                    .background(if (isDarkTheme) Color(0xFF1E1E1E) else Color(0xFFE4E7EB), RoundedCornerShape(16.dp)),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-                userScrollEnabled = false
-            ) {
-                items(count = itemsToShow.size, key = { index -> itemsToShow[index]?.id ?: "empty_$index" }) { index ->
-                    val piece = itemsToShow[index]
-                    if (piece == null) {
-                        Spacer(modifier = Modifier.width(105.dp).fillMaxHeight())
-                    } else {
-                        var boxPos by remember { mutableStateOf(Offset.Zero) }
-                        val isBeingDragged = draggedPiece?.id == piece.id
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (isTrayPetEnabled) {
+                    TrayWalkingPet(
+                        skin = selectedPetSkin,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset(y = (-42).dp)
+                            .zIndex(4f),
+                        onPetClick = onPetClick
+                    )
+                }
 
-                        val itemScale by animateFloatAsState(
-                            targetValue = if (isBeingDragged) 0.75f else 1f,
-                            animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
-                            label = "tray_item_scale"
-                        )
-                        val itemAlpha by animateFloatAsState(
-                            targetValue = if (isBeingDragged) 0.25f else 1f,
-                            animationSpec = tween(250),
-                            label = "tray_item_alpha"
-                        )
-                        val animModifier = if (isTrayAnimEnabled) {
-                            Modifier.animateItem(
-                                fadeInSpec = tween(300),
-                                placementSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessLow),
-                                fadeOutSpec = tween(200)
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .background(
+                            if (isDarkTheme) Color(0xFF1E1E1E) else Color(0xFFE4E7EB),
+                            RoundedCornerShape(16.dp)
+                        ),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                    userScrollEnabled = false
+                ) {
+                    items(
+                        count = itemsToShow.size,
+                        key = { index -> itemsToShow[index]?.id ?: "empty_$index" }
+                    ) { index ->
+                        val piece = itemsToShow[index]
+                        if (piece == null) {
+                            Spacer(modifier = Modifier.width(105.dp).fillMaxHeight())
+                        } else {
+                            var boxPos by remember { mutableStateOf(Offset.Zero) }
+                            val isBeingDragged = draggedPiece?.id == piece.id
+
+                            val itemScale by animateFloatAsState(
+                                targetValue = if (isBeingDragged) 0.75f else 1f,
+                                animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+                                label = "tray_item_scale"
                             )
-                        } else Modifier
+                            val itemAlpha by animateFloatAsState(
+                                targetValue = if (isBeingDragged) 0.25f else 1f,
+                                animationSpec = tween(250),
+                                label = "tray_item_alpha"
+                            )
+                            val animModifier = if (isTrayAnimEnabled) {
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(300),
+                                    placementSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessLow),
+                                    fadeOutSpec = tween(200)
+                                )
+                            } else Modifier
 
-                        Box(
-                            modifier = animModifier
-                                .width(105.dp)
-                                .fillMaxHeight()
-                                .onGloballyPositioned { boxPos = it.positionInRoot() }
-                                .pointerInput(piece.id, cellSizeDp) {
-                                    detectDragGestures(
-                                        onDragStart = { localOffset ->
-                                            if (droppingPiece != null || animatingCells.isNotEmpty() || isGameOver) return@detectDragGestures
-                                            val absTouch = boxPos + localOffset
-                                            val pw = piece.cols * stepPx - spacingPx
-                                            val ph = piece.rows * stepPx - spacingPx
-                                            val grab = Offset(pw / 2f, ph / 2f)
-                                            draggedPiece = piece
-                                            dragPosition.value = absTouch - Offset(0f, liftOffsetPx)
-                                            grabOffset = grab
-                                        },
-                                        onDrag = { change, dragAmount ->
-                                            if (draggedPiece == null) return@detectDragGestures
-                                            change.consume()
-                                            val newPos = dragPosition.value + dragAmount
-                                            dragPosition.value = newPos
-                                            draggedPiece?.let { currentPiece ->
-                                                val topLeftX = newPos.x - grabOffset.x
-                                                val topLeftY = newPos.y - grabOffset.y
-                                                val col = ((topLeftX - gridOrigin.x) / stepPx).roundToInt()
-                                                val row = ((topLeftY - gridOrigin.y) / stepPx).roundToInt()
+                            Box(
+                                modifier = animModifier
+                                    .width(105.dp)
+                                    .fillMaxHeight()
+                                    .onGloballyPositioned { boxPos = it.positionInRoot() }
+                                    .pointerInput(piece.id, cellSizeDp) {
+                                        detectDragGestures(
+                                            onDragStart = { localOffset ->
+                                                if (droppingPiece != null || animatingCells.isNotEmpty() || isGameOver) return@detectDragGestures
+                                                sfx.playPickup(currentNoSfx)
+                                                val absTouch = boxPos + localOffset
+                                                val pw = piece.cols * stepPx - spacingPx
+                                                val ph = piece.rows * stepPx - spacingPx
+                                                val grab = Offset(pw / 2f, ph / 2f)
+                                                draggedPiece = piece
+                                                dragPosition.value = absTouch - Offset(0f, liftOffsetPx)
+                                                grabOffset = grab
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                if (draggedPiece == null) return@detectDragGestures
+                                                change.consume()
+                                                val newPos = dragPosition.value + dragAmount
+                                                dragPosition.value = newPos
+                                                draggedPiece?.let { currentPiece ->
+                                                    val topLeftX = newPos.x - grabOffset.x
+                                                    val topLeftY = newPos.y - grabOffset.y
+                                                    val col = ((topLeftX - gridOrigin.x) / stepPx).roundToInt()
+                                                    val row = ((topLeftY - gridOrigin.y) / stepPx).roundToInt()
 
-                                                if (row != previewRow || col != previewCol) {
-                                                    previewRow = row
-                                                    previewCol = col
-                                                    val valid = row != -1 && col != -1 && canPlacePiece(board, currentPiece, row, col)
-                                                    isPreviewValid = valid
-                                                    previewClearingCells = if (valid) {
-                                                        getPreviewClearingCells(board, currentPiece, row, col)
-                                                    } else {
-                                                        emptySet()
+                                                    if (row != previewRow || col != previewCol) {
+                                                        previewRow = row
+                                                        previewCol = col
+                                                        val valid = row != -1 && col != -1 && canPlacePiece(board, currentPiece, row, col)
+                                                        isPreviewValid = valid
+                                                        previewClearingCells = if (valid) {
+                                                            getPreviewClearingCells(board, currentPiece, row, col)
+                                                        } else {
+                                                            emptySet()
+                                                        }
                                                     }
                                                 }
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            val p = draggedPiece
-                                            val targetRow = previewRow
-                                            val targetCol = previewCol
-                                            val valid = isPreviewValid
-                                            val currentDragPos = dragPosition.value
-                                            val currentGrab = grabOffset
+                                            },
+                                            onDragEnd = {
+                                                val p = draggedPiece
+                                                val targetRow = previewRow
+                                                val targetCol = previewCol
+                                                val valid = isPreviewValid
+                                                val currentDragPos = dragPosition.value
+                                                val currentGrab = grabOffset
 
-                                            draggedPiece = null
-                                            previewRow = -1
-                                            previewCol = -1
-                                            previewClearingCells = emptySet()
+                                                draggedPiece = null
+                                                previewRow = -1
+                                                previewCol = -1
+                                                previewClearingCells = emptySet()
 
-                                            if (valid && p != null) {
-                                                executePlacement(p, targetRow, targetCol, currentDragPos, currentGrab)
+                                                if (valid && p != null) {
+                                                    executePlacement(p, targetRow, targetCol, currentDragPos, currentGrab)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                draggedPiece = null
+                                                previewRow = -1
+                                                previewCol = -1
+                                                previewClearingCells = emptySet()
                                             }
-                                        },
-                                        onDragCancel = {
-                                            draggedPiece = null
-                                            previewRow = -1
-                                            previewCol = -1
-                                            previewClearingCells = emptySet()
-                                        }
-                                    )
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier.graphicsLayer {
-                                    scaleX = itemScale
-                                    scaleY = itemScale
-                                    alpha = itemAlpha
-                                }
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                AnimatedPieceWrapper(piece, blockSkin, isDarkTheme, auroraShift)
+                                Box(
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = itemScale
+                                        scaleY = itemScale
+                                        alpha = itemAlpha
+                                    }
+                                ) {
+                                    AnimatedPieceWrapper(piece, blockSkin, isDarkTheme, auroraShift)
+                                }
                             }
                         }
                     }
@@ -684,7 +934,6 @@ fun BlockBlastGame(
             }
         }
 
-        // Инопланетянин — выезжает из-за лотка
         AnimatedVisibility(
             visible = showAlien,
             enter = slideInVertically(
@@ -722,6 +971,42 @@ fun BlockBlastGame(
             )
         }
 
+        // Разлетающиеся ледяные осколки
+        iceBursts.forEach { burst ->
+            key(burst.id) {
+                val progress = remember { Animatable(0f) }
+                LaunchedEffect(Unit) {
+                    progress.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
+                    iceBursts = iceBursts.filter { it.id != burst.id }
+                }
+
+                Canvas(modifier = Modifier.fillMaxSize().zIndex(19f)) {
+                    val p = progress.value
+                    val alpha = (1f - p).coerceIn(0f, 1f)
+                    val gravity = 46f * p * p
+                    burst.shards.forEach { shard ->
+                        val dist = shard.speed * p
+                        val sx = burst.x + cos(shard.angle) * dist
+                        val sy = burst.y + sin(shard.angle) * dist + gravity
+                        val sSize = shard.sizePx * (1f - p * 0.45f)
+                        val col = if (shard.isWhite) {
+                            Color.White.copy(alpha = alpha * 0.9f)
+                        } else {
+                            Color(0xFF80DEEA).copy(alpha = alpha * 0.85f)
+                        }
+                        rotate(degrees = shard.rotSpeed * p, pivot = Offset(sx, sy)) {
+                            drawRoundRect(
+                                color = col,
+                                topLeft = Offset(sx - sSize / 2f, sy - sSize / 2f),
+                                size = Size(sSize, sSize * 0.72f),
+                                cornerRadius = CornerRadius(2f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         floatingScores.forEach { fs ->
             key(fs.id) {
                 var offsetY by remember { mutableFloatStateOf(0f) }
@@ -747,7 +1032,7 @@ fun BlockBlastGame(
                 Text(
                     text = fs.text,
                     color = fs.color.copy(alpha = alpha),
-                    fontSize = 32.sp,
+                    fontSize = 30.sp,
                     fontWeight = FontWeight.Black,
                     modifier = Modifier
                         .offset { IntOffset(fs.x.roundToInt(), (fs.y + offsetY).roundToInt()) }
@@ -764,6 +1049,7 @@ fun BlockBlastGame(
         if (isGameOver) {
             GameOverDialog(
                 score = score,
+                earnedPoints = lastEarnedPoints,
                 highScore = modeHighScore,
                 lives = lives,
                 startMode = startMode,
@@ -771,35 +1057,8 @@ fun BlockBlastGame(
                 isDarkTheme = isDarkTheme,
                 hasUsedRevive = hasUsedRevive,
                 onRestart = { resetGame() },
-                onReviveClick = { showReviveDialog = true },
+                onReviveClick = { revive() },
                 onBackToMenu = { exitToMenu() }
-            )
-        }
-
-        if (showReviveDialog) {
-            ReviveDialog(
-                lives = lives,
-                isDarkTheme = isDarkTheme,
-                promoCodeText = promoCodeText,
-                isPromoCodeUsed = { code -> storage.isPromoCodeUsed(code) },
-                onPromoCodeChange = { promoCodeText = it },
-                onActivatePromo = {
-                    val code = promoCodeText.trim().lowercase()
-                    val isInfinite = code == INFINITE_PROMO_CODE
-                    val alreadyUsed = !isInfinite && storage.isPromoCodeUsed(code)
-                    if (!alreadyUsed) {
-                        val amount = PROMO_CODES[code] ?: 0
-                        if (amount > 0) {
-                            lives += amount
-                            storage.lives = lives
-                            if (!isInfinite) storage.markPromoCodeUsed(code)
-                            promoCodeText = ""
-                        }
-                    }
-                },
-                onRevive = { revive() },
-                onBackToMenu = { showReviveDialog = false; exitToMenu() },
-                onDismiss = { showReviveDialog = false }
             )
         }
 
@@ -825,6 +1084,7 @@ fun GameBoard(
     draggedPiece: Piece?,
     animatingCells: Set<Pair<Int, Int>>,
     pixelCell: Pair<Int, Int>?,
+    specialCells: Map<Pair<Int, Int>, SpecialCell>,
     onGridPositioned: (Offset) -> Unit,
     skin: BlockSkin,
     isDarkTheme: Boolean,
@@ -848,7 +1108,9 @@ fun GameBoard(
                         val isClearing = animatingCells.contains(Pair(r, c))
                         val isPixel = pixelCell == (r to c)
                         val isWillClear = previewClearingCells.contains(r to c)
-                        val highlightColor = if (isWillClear) draggedPiece?.color else null
+                        val specialCell = specialCells[r to c]
+                        val isSpecialWillClear = isWillClear && specialCell != null
+                        val highlightColor = if (isWillClear && !isSpecialWillClear) draggedPiece?.color else null
 
                         Box(modifier = Modifier.size(cellSizeDp)) {
                             EmptyCell(size = cellSizeDp)
@@ -861,6 +1123,7 @@ fun GameBoard(
                                     skin = skin,
                                     isDarkTheme = isDarkTheme,
                                     isPixel = isPixel,
+                                    specialCell = specialCell,
                                     auroraShift = auroraShift
                                 )
                             } else if (isPreview && isPreviewValid) {
@@ -901,6 +1164,7 @@ fun BoardCell(
     skin: BlockSkin,
     isDarkTheme: Boolean,
     isPixel: Boolean = false,
+    specialCell: SpecialCell? = null,
     auroraShift: () -> Float = { 0f }
 ) {
     val animatedColor by animateColorAsState(
@@ -940,14 +1204,89 @@ fun BoardCell(
             modifier = Modifier.fillMaxSize(),
             auroraShift = auroraShift
         )
-        if (isHighlighted && !isClearing) {
+
+        if (specialCell?.type == SpecialCellType.FROZEN && !isClearing) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.White.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
+                    .background(Color(0xFFB2EBF2).copy(alpha = 0.48f), RoundedCornerShape(6.dp))
+                    .border(2.dp, Color(0xFFE0F7FA), RoundedCornerShape(6.dp))
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    drawLine(
+                        Color.White.copy(alpha = 0.85f),
+                        Offset(w * 0.2f, h * 0.2f),
+                        Offset(w * 0.55f, h * 0.45f),
+                        strokeWidth = 2.2f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        Color.White.copy(alpha = 0.7f),
+                        Offset(w * 0.55f, h * 0.45f),
+                        Offset(w * 0.8f, h * 0.78f),
+                        strokeWidth = 1.8f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        Color.White.copy(alpha = 0.65f),
+                        Offset(w * 0.55f, h * 0.45f),
+                        Offset(w * 0.35f, h * 0.78f),
+                        strokeWidth = 1.6f,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+
+        if (specialCell?.type == SpecialCellType.STAR && !isClearing) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(1.8.dp, Color(0xFFFFD740), RoundedCornerShape(6.dp))
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Star,
+                    contentDescription = "Звёздочка",
+                    tint = Color(0xFFFFD740),
+                    modifier = Modifier
+                        .size(cellSizeDp * 0.52f)
+                        .align(Alignment.Center)
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(1.dp)
+                        .background(Color.Black.copy(alpha = 0.72f), CircleShape)
+                        .padding(horizontal = 3.dp)
+                ) {
+                    Text(
+                        text = "${specialCell.movesLeft}",
+                        color = Color(0xFFFFD740),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = 10.sp
+                    )
+                }
+            }
+        }
+
+        // Превью очистки: голубой контур для льда, жёлтый для звезды, белый для обычных клеток
+        if (isHighlighted && !isClearing) {
+            val (fillCol, borderCol, borderW) = when (specialCell?.type) {
+                SpecialCellType.FROZEN -> Triple(Color(0xFF00E5FF).copy(alpha = 0.28f), Color(0xFF00E5FF), 2.5.dp)
+                SpecialCellType.STAR -> Triple(Color(0xFFFFD740).copy(alpha = 0.28f), Color(0xFFFFD740), 2.5.dp)
+                null -> Triple(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.8f), 1.5.dp)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(fillCol, RoundedCornerShape(6.dp))
+                    .border(borderW, borderCol, RoundedCornerShape(6.dp))
             )
         }
+
         if (pixelAlpha > 0.01f && skin != BlockSkin.PIXEL) {
             Box(modifier = Modifier.fillMaxSize().graphicsLayer { alpha = pixelAlpha }) {
                 SkinBlock(
@@ -969,10 +1308,7 @@ private fun PixelShimmer() {
     val shift by infinite.animateFloat(
         initialValue = -1f,
         targetValue = 2f,
-        animationSpec = infiniteRepeatable(
-            tween(800, easing = LinearEasing),
-            RepeatMode.Restart
-        ),
+        animationSpec = infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Restart),
         label = "pixel_shine_shift"
     )
     Box(
@@ -985,11 +1321,7 @@ private fun PixelShimmer() {
                 val startX = shift * (w + sweepWidth) - sweepWidth
                 drawRect(
                     brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = 0.9f),
-                            Color.Transparent
-                        ),
+                        colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.9f), Color.Transparent),
                         start = Offset(startX, 0f),
                         end = Offset(startX + sweepWidth, size.height)
                     )

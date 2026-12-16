@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -49,10 +50,12 @@ fun MenuScreen(
     hasUnfinishedGame: Boolean,
     savedScore: Int,
     onPlayClick: () -> Unit,
+    onShopClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onAuthorsClick: () -> Unit,
     onHighScoreClick: () -> Unit
 ) {
+    val playClick = LocalPlayClick.current
     val textColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A)
     val bgGradient = if (isDarkTheme) {
         Brush.verticalGradient(colors = listOf(Color(0xFF1E1E2C), Color(0xFF0F0F15)))
@@ -88,21 +91,38 @@ fun MenuScreen(
                                 Color.Black.copy(alpha = if (isDarkTheme) 0.65f else 0.35f)
                             ),
                             center = Offset(size.width / 2f, size.height / 2f),
-                            radius = maxOf(size.width, size.height) * 0.72f
+                            radius = (maxOf(size.width, size.height) * 0.72f).coerceAtLeast(1f)
                         )
                     )
                 }
         )
 
-        IconButton(
-            onClick = onSettingsClick,
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(16.dp)
-                .background(if (isDarkTheme) Color.Black.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.5f), CircleShape)
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(Icons.Default.Settings, contentDescription = "Настройки", tint = textColor)
+            IconButton(
+                onClick = { playClick(); onShopClick() },
+                modifier = Modifier.background(
+                    if (isDarkTheme) Color.Black.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.5f),
+                    CircleShape
+                )
+            ) {
+                Icon(Icons.Default.ShoppingCart, contentDescription = "Лавка", tint = textColor)
+            }
+
+            IconButton(
+                onClick = { playClick(); onSettingsClick() },
+                modifier = Modifier.background(
+                    if (isDarkTheme) Color.Black.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.5f),
+                    CircleShape
+                )
+            ) {
+                Icon(Icons.Default.Settings, contentDescription = "Настройки", tint = textColor)
+            }
         }
 
         Column(
@@ -135,7 +155,7 @@ fun MenuScreen(
                         if (isDarkTheme) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f),
                         RoundedCornerShape(50)
                     )
-                    .clickable(onClick = onSettingsClick)
+                    .clickable { playClick(); onShopClick() }
                     .padding(horizontal = 16.dp, vertical = 7.dp)
             ) {
                 Text(
@@ -172,12 +192,12 @@ fun MenuScreen(
                 bestScoreNoRevive = bestScoreNoRevive,
                 bestScoreRevive = bestScoreRevive,
                 isDarkTheme = isDarkTheme,
-                onClick = onHighScoreClick
+                onClick = { playClick(); onHighScoreClick() }
             )
         }
 
         TextButton(
-            onClick = onAuthorsClick,
+            onClick = { playClick(); onAuthorsClick() },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -197,6 +217,7 @@ private data class RecordEntry(
     val score: Int,
     val accent: Color
 )
+
 @Composable
 fun HighScoreBubble(
     bestScoreEndless: Int,

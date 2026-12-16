@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 
+
 class GameStorage(context: Context) {
     private val prefs = context.getSharedPreferences("game_prefs", Context.MODE_PRIVATE)
 
+    fun resetAllData() {
+        prefs.edit().clear().apply()
+    }
     var isRandomColor: Boolean
         get() = prefs.getBoolean("random_color", true)
         set(value) = prefs.edit().putBoolean("random_color", value).apply()
@@ -18,7 +22,9 @@ class GameStorage(context: Context) {
     var noSound: Boolean
         get() = prefs.getBoolean("no_sound", false)
         set(value) = prefs.edit().putBoolean("no_sound", value).apply()
-
+    var noSfx: Boolean
+        get() = prefs.getBoolean("no_sfx", false)
+        set(value) = prefs.edit().putBoolean("no_sfx", value).apply()
     var isRandomBg: Boolean
         get() = prefs.getBoolean("random_bg", true)
         set(value) = prefs.edit().putBoolean("random_bg", value).apply()
@@ -27,8 +33,11 @@ class GameStorage(context: Context) {
         get() = prefs.getBoolean("tray_anim", true)
         set(value) = prefs.edit().putBoolean("tray_anim", value).apply()
 
+    var isTrayPetEnabled: Boolean
+        get() = prefs.getBoolean("tray_pet_enabled", false)
+        set(value) = prefs.edit().putBoolean("tray_pet_enabled", value).apply()
     var isFallingBgEnabled: Boolean
-        get() = prefs.getBoolean("falling_bg", false)
+        get() = prefs.getBoolean("falling_bg", true)
         set(value) = prefs.edit().putBoolean("falling_bg", value).apply()
 
     var fallingBgSpeed: Float
@@ -102,6 +111,38 @@ class GameStorage(context: Context) {
     var auroraSkinUnlocked: Boolean
         get() = prefs.getBoolean("aurora_skin_unlocked", false)
         set(value) = prefs.edit().putBoolean("aurora_skin_unlocked", value).apply()
+    var diamondSkinUnlocked: Boolean
+        get() = prefs.getBoolean("diamond_skin_unlocked", false)
+        set(value) = prefs.edit().putBoolean("diamond_skin_unlocked", value).apply()
+
+    var selectedPetSkin: PetSkin
+        get() = runCatching {
+            PetSkin.valueOf(prefs.getString("selected_pet_skin", "CLASSIC") ?: "CLASSIC")
+        }.getOrDefault(PetSkin.CLASSIC)
+        set(value) = prefs.edit().putString("selected_pet_skin", value.name).apply()
+
+    fun getUnlockedPetSkins(): Set<PetSkin> {
+        val saved = prefs.getStringSet("unlocked_pet_skins", emptySet()) ?: emptySet()
+        val result = mutableSetOf(PetSkin.CLASSIC)
+        saved.forEach { name ->
+            runCatching { result.add(PetSkin.valueOf(name)) }
+        }
+        return result
+    }
+
+    fun unlockPetSkin(skin: PetSkin) {
+        val current = prefs.getStringSet("unlocked_pet_skins", emptySet())?.toMutableSet() ?: mutableSetOf()
+        current.add(skin.name)
+        prefs.edit().putStringSet("unlocked_pet_skins", current).apply()
+    }
+
+    var bankPoints: Int
+        get() = prefs.getInt("bank_points", 0)
+        set(value) = prefs.edit().putInt("bank_points", value).apply()
+
+    var hasOpenedShopTable: Boolean
+        get() = prefs.getBoolean("has_opened_shop_table", false)
+        set(value) = prefs.edit().putBoolean("has_opened_shop_table", value).apply()
 
     var pixelSkinUnlocked: Boolean
         get() = prefs.getBoolean("pixel_skin_unlocked", false)
@@ -157,6 +198,11 @@ class GameStorage(context: Context) {
         current.add(code.trim().lowercase())
         prefs.edit().putStringSet("used_promos", current).apply()
     }
+    fun resetPromoCodesKeeping(codeToKeep: String) {
+        prefs.edit()
+            .putStringSet("used_promos", setOf(codeToKeep.trim().lowercase()))
+            .apply()
+    }
 
     fun clearSavedGame() {
         prefs.edit()
@@ -164,6 +210,8 @@ class GameStorage(context: Context) {
             .putBoolean("has_used_revive", false)
             .putBoolean("has_made_move", false)
             .putInt("saved_combo", 0)
+            .putInt("saved_banked_score", 0)
+            .remove("saved_specials")
             .apply()
     }
 
@@ -174,7 +222,9 @@ class GameStorage(context: Context) {
         isGameOver: Boolean,
         hasUsedRevive: Boolean,
         comboStreak: Int,
-        hasMadeMove: Boolean
+        hasMadeMove: Boolean,
+        bankedScore: Int = 0,
+        specialCells: Map<Pair<Int, Int>, SpecialCell> = emptyMap()
     ) {
         if (isGameOver || !hasMadeMove) {
             clearSavedGame()
@@ -190,14 +240,19 @@ class GameStorage(context: Context) {
                 "$shapeStr:${piece.color.toArgb()}"
             }
         }
+        val specialsStr = specialCells.entries.joinToString(";") { (coord, cell) ->
+            "${coord.first},${coord.second},${cell.type.name},${cell.movesLeft}"
+        }
         prefs.edit()
             .putBoolean("has_saved_game", true)
             .putBoolean("has_used_revive", hasUsedRevive)
             .putBoolean("has_made_move", hasMadeMove)
             .putInt("saved_score", score)
             .putInt("saved_combo", comboStreak)
+            .putInt("saved_banked_score", bankedScore)
             .putString("saved_board", boardStr)
             .putString("saved_tray", trayStr)
+            .putString("saved_specials", specialsStr)
             .apply()
     }
 
@@ -209,12 +264,16 @@ class GameStorage(context: Context) {
         val hasUsedRevive = prefs.getBoolean("has_used_revive", false)
         val comboStreak = prefs.getInt("saved_combo", 0)
         val hasMadeMove = prefs.getBoolean("has_made_move", false)
+        val bankedScore = prefs.getInt("saved_banked_score", 0)
+        val specialsStr = prefs.getString("saved_specials", "") ?: ""
 
         val board = Array(8) { arrayOfNulls<Color>(8) }
         return try {
             val rows = boardStr.split(";")
+            if (rows.size < 8) return null
             for (r in 0 until 8) {
                 val cols = rows[r].split(",")
+                if (cols.size < 8) return null
                 for (c in 0 until 8) {
                     if (cols[c] != "null") board[r][c] = Color(cols[c].toInt())
                 }
@@ -232,9 +291,52 @@ class GameStorage(context: Context) {
                     }
                 }
             }
-            SavedGame(board, score, trayPieces, hasUsedRevive, comboStreak, hasMadeMove)
+            if (trayPieces.isEmpty() || trayPieces.all { it == null }) return null
+
+            val specials = mutableMapOf<Pair<Int, Int>, SpecialCell>()
+            if (specialsStr.isNotEmpty()) {
+                specialsStr.split(";").forEach { entry ->
+                    val parts = entry.split(",")
+                    if (parts.size == 4) {
+                        val r = parts[0].toIntOrNull()
+                        val c = parts[1].toIntOrNull()
+                        val type = runCatching { SpecialCellType.valueOf(parts[2]) }.getOrNull()
+                        val moves = parts[3].toIntOrNull()
+                        if (r != null && c != null && type != null && moves != null &&
+                            r in 0 until 8 && c in 0 until 8 && board[r][c] != null
+                        ) {
+                            specials[r to c] = SpecialCell(type, moves)
+                        }
+                    }
+                }
+            }
+
+            SavedGame(board, score, trayPieces, hasUsedRevive, comboStreak, hasMadeMove, bankedScore, specials)
         } catch (e: Exception) {
             null
         }
     }
+
+    var achievementStyle: AchievementStyle
+        get() = runCatching {
+            AchievementStyle.valueOf(prefs.getString("achievement_style", "MACOS") ?: "MACOS")
+        }.getOrDefault(AchievementStyle.MACOS)
+        set(value) = prefs.edit().putString("achievement_style", value.name).apply()
+
+    var petPetsCount: Int
+        get() = prefs.getInt("pet_pets_count", 0)
+        set(value) = prefs.edit().putInt("pet_pets_count", value).apply()
+
+    fun getUnlockedAchievements(): Set<String> {
+        return prefs.getStringSet("unlocked_achievements", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun unlockAchievement(id: String): Boolean {
+        val current = prefs.getStringSet("unlocked_achievements", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (id in current) return false
+        current.add(id)
+        prefs.edit().putStringSet("unlocked_achievements", current).apply()
+        return true
+    }
+
 }

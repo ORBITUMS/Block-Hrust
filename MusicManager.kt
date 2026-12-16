@@ -25,19 +25,27 @@ class MusicManager(private val context: Context) {
         get() = if (currentTrackIndex == -1) 0 else currentTrackIndex + 1
 
     fun stop() {
-        player?.release()
+        runCatching {
+            if (player?.isPlaying == true) player?.stop()
+            player?.release()
+        }
         player = null
     }
 
     fun pause() {
-        player?.pause()
+        runCatching {
+            if (player?.isPlaying == true) player?.pause()
+        }
     }
 
     fun resume(noSound: Boolean, startIfEmpty: Boolean = false) {
         if (noSound) return
-        if (player != null) {
-            if (player?.isPlaying == false) {
-                player?.start()
+        val currentPlayer = player
+        if (currentPlayer != null) {
+            runCatching {
+                if (!currentPlayer.isPlaying) currentPlayer.start()
+            }.onFailure {
+                stop()
             }
         } else if (startIfEmpty) {
             playNextTrack(noSound = false)
@@ -56,6 +64,7 @@ class MusicManager(private val context: Context) {
             musicLockoutUntil = System.currentTimeMillis() + 5 * 60 * 1000
         } catch (e: Exception) {
             e.printStackTrace()
+            player = null
         }
     }
 
@@ -64,7 +73,8 @@ class MusicManager(private val context: Context) {
         val currentStep = currentScore / 200
         if (currentStep > lastMilestoneStep) {
             lastMilestoneStep = currentStep
-            if (player?.isPlaying != true &&
+            val isCurrentlyPlaying = runCatching { player?.isPlaying == true }.getOrDefault(false)
+            if (!isCurrentlyPlaying &&
                 Random.nextFloat() <= 0.8f &&
                 System.currentTimeMillis() > musicLockoutUntil
             ) {
